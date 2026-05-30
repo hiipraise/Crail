@@ -5,7 +5,7 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
-// Guard against undefined/null — backend may return snake_case fields
+// Guard against undefined/null and legacy snake_case fields
 export function formatNumber(n: number | undefined | null): string {
   if (n === undefined || n === null || isNaN(Number(n))) return '0'
   const num = Number(n)
@@ -91,7 +91,7 @@ export function getGenreColor(genre: string): string {
 }
 
 // ── Normalize snake_case API response to camelCase ────────────────────────
-// The FastAPI backend returns snake_case; this maps the common fields.
+// Historical imports may still use snake_case; this maps common fields locally.
 export function normalizeStory(raw: Record<string, any>) {
   return {
     ...raw,
