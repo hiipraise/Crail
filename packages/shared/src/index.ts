@@ -1,4 +1,4 @@
-// Shared constants and types used across frontend and (if needed) backend tooling
+// Shared constants and types used across frontend tooling
 
 export const GENRES = [
   'Fantasy', 'Sci-Fi', 'Romance', 'Horror', 'Mystery',

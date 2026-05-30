@@ -1,117 +1,373 @@
-// src/lib/api.ts
-import axios from 'axios'
+import type { Chapter, ChapterListItem, ReadingProgress, Story, StoryAnalytics, User } from '@/types'
+import { demoChapters, demoComments, demoStories, demoUsers, toListItem } from '@/lib/mockData'
 
-export const apiClient = axios.create({
-  baseURL: import.meta.env.VITE_API_URL ?? '/api',
-  headers: { 'Content-Type': 'application/json' },
-  timeout: 15000
-})
+// Frontend-only data layer. It intentionally mimics the tiny subset of the old
+// HTTP client response shape ({ data }) so existing screens can stay focused on
+// UI while every read/write happens in browser storage.
 
-// Request interceptor — attach token
-apiClient.interceptors.request.use((config) => {
-  const raw = sessionStorage.getItem('crail-auth')
-  if (raw) {
-    try {
-      const { state } = JSON.parse(raw)
-      if (state?.token) {
-        config.headers.Authorization = `Bearer ${state.token}`
-      }
-    } catch { /* ignore */ }
+type ClientState = {
+  users: User[]
+  stories: Story[]
+  chapters: Chapter[]
+  comments: typeof demoComments
+  progress: Record<string, ReadingProgress>
+  likedStoryIds: string[]
+  bookmarkedStoryIds: string[]
+}
+
+type Query = Record<string, unknown> | undefined
+
+const STATE_KEY = 'crail_frontend_state_v2'
+const LATENCY = 160
+
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
+const response = async <T>(data: T): Promise<{ data: T }> =>
+  new Promise((resolve) => window.setTimeout(() => resolve({ data: clone(data) }), LATENCY))
+
+const slugify = (value: string) => value.toLowerCase().trim().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')
+const words = (value: string) => value.trim().split(/\s+/).filter(Boolean).length
+
+function initialState(): ClientState {
+  return {
+    users: demoUsers,
+    stories: demoStories,
+    chapters: demoChapters,
+    comments: demoComments,
+    progress: {},
+    likedStoryIds: [],
+    bookmarkedStoryIds: []
   }
-  return config
-})
+}
 
-// Response interceptor — handle 401
-apiClient.interceptors.response.use(
-  (res) => res,
-  async (error) => {
-    if (error.response?.status === 401) {
-      sessionStorage.removeItem('crail-auth')
-      window.location.href = '/login'
-    }
-    return Promise.reject(error)
+function readState(): ClientState {
+  try {
+    const raw = localStorage.getItem(STATE_KEY)
+    return raw ? { ...initialState(), ...JSON.parse(raw) } : initialState()
+  } catch {
+    return initialState()
   }
-)
+}
 
-// ─── API functions ────────────────────────────────────────────────────────────
+function writeState(state: ClientState) {
+  localStorage.setItem(STATE_KEY, JSON.stringify(state))
+}
+
+function currentUser(): User {
+  try {
+    const raw = sessionStorage.getItem('crail-auth')
+    const parsed = raw ? JSON.parse(raw) : null
+    if (parsed?.state?.user) return parsed.state.user
+  } catch { /* ignore malformed persisted auth */ }
+  return {
+    _id: 'user-demo-reader',
+    username: 'demo_reader',
+    email: 'reader@crail.local',
+    displayName: 'Demo Reader',
+    bio: 'Exploring Crail in offline demo mode.',
+    followersCount: 128,
+    followingCount: 34,
+    storiesCount: 0,
+    joinedAt: new Date().toISOString()
+  }
+}
+
+function findStory(state: ClientState, idOrSlug: string) {
+  return state.stories.find((story) => story._id === idOrSlug || story.slug === idOrSlug)
+}
+
+function listStories(params: Query) {
+  const state = readState()
+  let items = [...state.stories]
+  const q = String(params?.q ?? '').toLowerCase().trim()
+  const genre = String(params?.genre ?? '').trim()
+  const sort = String(params?.sort ?? 'trending')
+
+  if (q) {
+    items = items.filter((story) =>
+      [story.title, story.description, story.summary, story.author.displayName, ...story.genre, ...story.tags]
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    )
+  }
+  if (genre) items = items.filter((story) => story.genre.includes(genre))
+  if (params?.mine) items = items.filter((story) => story.author._id === currentUser()._id)
+  if (params?.type === 'bookmarked') items = items.filter((story) => state.bookmarkedStoryIds.includes(story._id))
+  if (params?.type === 'liked') items = items.filter((story) => state.likedStoryIds.includes(story._id))
+  if (params?.type === 'history') items = items.filter((story) => Boolean(state.progress[story._id]))
+
+  items.sort((a, b) => {
+    if (sort === 'newest') return Date.parse(b.createdAt) - Date.parse(a.createdAt)
+    if (sort === 'updated') return Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+    if (sort === 'likes') return b.likeCount - a.likeCount
+    return (b.viewCount + b.likeCount * 8) - (a.viewCount + a.likeCount * 8)
+  })
+
+  const page = Number(params?.page ?? 1)
+  const pageSize = Number(params?.pageSize ?? (items.length || 12))
+  const start = (page - 1) * pageSize
+  const paged = items.slice(start, start + pageSize).map(toListItem)
+
+  return { items: paged, total: items.length, page, pageSize, hasMore: start + pageSize < items.length }
+}
+
+type AuthPayload = { user: User; token: string }
+
+export const apiClient: {
+  defaults: { headers: { common: Record<string, string> } }
+  post: (path: string, body?: any) => Promise<{ data: AuthPayload }>
+} = {
+  defaults: { headers: { common: {} as Record<string, string> } },
+  post: async (path: string, body?: any) => {
+    if (path === '/auth/login') return authApi.login(body?.identifier, body?.password)
+    if (path === '/auth/register') return authApi.register(body)
+    if (path === '/auth/refresh') return authApi.refreshToken(body?.token)
+    return authApi.refreshToken(body?.token)
+  }
+}
 
 export const authApi = {
-  login: (identifier: string, password: string) =>
-    apiClient.post('/auth/login', { identifier, password }),
-  register: (data: { username: string; email: string; password: string; displayName: string }) =>
-    apiClient.post('/auth/register', data),
-  forgotPassword: (email: string) =>
-    apiClient.post('/auth/forgot-password', { email }),
-  resetPassword: (token: string, password: string) =>
-    apiClient.post('/auth/reset-password', { token, password }),
-  refreshToken: (token: string) =>
-    apiClient.post('/auth/refresh', { token })
+  login: async (identifier: string, _password: string) => {
+    const state = readState()
+    const user = state.users.find((u) => [u.username, u.email].includes(identifier)) ?? currentUser()
+    return response({ user, token: `frontend-demo-${user._id}` })
+  },
+  register: async (data: { username: string; email: string; password: string; displayName: string }) => {
+    const state = readState()
+    const user: User = {
+      _id: `user-${crypto.randomUUID()}`,
+      username: data.username,
+      email: data.email,
+      displayName: data.displayName,
+      bio: 'New Crail author in frontend-only demo mode.',
+      followersCount: 0,
+      followingCount: 0,
+      storiesCount: 0,
+      joinedAt: new Date().toISOString()
+    }
+    state.users = [user, ...state.users.filter((u) => u.username !== user.username)]
+    writeState(state)
+    return response({ user, token: `frontend-demo-${user._id}` })
+  },
+  forgotPassword: async (_email: string) => response({ message: 'Demo reset link generated locally.' }),
+  resetPassword: async () => response({ ok: true }),
+  refreshToken: async (_token: string) => response({ user: currentUser(), token: `frontend-demo-${currentUser()._id}` })
 }
 
 export const storiesApi = {
-  list: (params?: Record<string, unknown>) =>
-    apiClient.get('/stories', { params }),
-  trending: () => apiClient.get('/stories/trending'),
-  featured: () => apiClient.get('/stories/featured'),
-  bySlug: (slug: string) => apiClient.get(`/stories/${slug}`),
-  create: (data: FormData) =>
-    apiClient.post('/stories', data, { headers: { 'Content-Type': 'multipart/form-data' } }),
-  update: (id: string, data: FormData) =>
-    apiClient.patch(`/stories/${id}`, data, { headers: { 'Content-Type': 'multipart/form-data' } }),
-  delete: (id: string) => apiClient.delete(`/stories/${id}`),
-  like: (id: string) => apiClient.post(`/stories/${id}/like`),
-  bookmark: (id: string) => apiClient.post(`/stories/${id}/bookmark`),
-  analytics: (id: string) => apiClient.get(`/stories/${id}/analytics`)
+  list: (params?: Query) => response(listStories(params)),
+  trending: () => response(listStories({ sort: 'trending', pageSize: 6 })),
+  featured: () => response(listStories({ sort: 'likes', pageSize: 4 })),
+  bySlug: async (slug: string) => {
+    const story = findStory(readState(), slug)
+    if (!story) throw new Error('Story not found')
+    return response(story)
+  },
+  create: async (form: FormData) => {
+    const state = readState()
+    const author = currentUser()
+    const title = String(form.get('title') ?? 'Untitled Story')
+    const genre = String(form.get('genre') ?? '').split(',').map((g) => g.trim()).filter(Boolean)
+    const now = new Date().toISOString()
+    const story: Story = {
+      _id: `story-${crypto.randomUUID()}`,
+      title,
+      slug: `${slugify(title)}-${Date.now().toString(36)}`,
+      description: String(form.get('description') ?? 'A new story taking shape in your local Crail workspace.'),
+      summary: String(form.get('description') ?? 'A new story taking shape in your local Crail workspace.'),
+      author,
+      genre: genre.length ? genre : ['Drama'],
+      tags: ['draft', 'local-first'],
+      status: 'draft',
+      contentRating: 'teen',
+      language: 'English',
+      viewCount: 0,
+      likeCount: 0,
+      commentCount: 0,
+      bookmarkCount: 0,
+      chapterCount: 0,
+      wordCount: 0,
+      isComplete: false,
+      createdAt: now,
+      updatedAt: now
+    }
+    state.stories = [story, ...state.stories]
+    writeState(state)
+    return response(story)
+  },
+  update: async (id: string, form: FormData) => {
+    const state = readState()
+    const story = findStory(state, id)
+    if (!story) throw new Error('Story not found')
+    story.title = String(form.get('title') ?? story.title)
+    story.description = String(form.get('description') ?? story.description)
+    story.updatedAt = new Date().toISOString()
+    writeState(state)
+    return response(story)
+  },
+  delete: async (id: string) => {
+    const state = readState()
+    state.stories = state.stories.filter((s) => s._id !== id)
+    state.chapters = state.chapters.filter((c) => c.storyId !== id)
+    writeState(state)
+    return response({ ok: true })
+  },
+  like: async (id: string) => {
+    const state = readState()
+    const story = findStory(state, id)
+    if (story && !state.likedStoryIds.includes(story._id)) {
+      state.likedStoryIds.push(story._id)
+      story.likeCount += 1
+    }
+    writeState(state)
+    return response({ liked: true, likeCount: story?.likeCount ?? 0 })
+  },
+  bookmark: async (id: string) => {
+    const state = readState()
+    const story = findStory(state, id)
+    if (story && !state.bookmarkedStoryIds.includes(story._id)) {
+      state.bookmarkedStoryIds.push(story._id)
+      story.bookmarkCount += 1
+    }
+    writeState(state)
+    return response({ bookmarked: true, bookmarkCount: story?.bookmarkCount ?? 0 })
+  },
+  analytics: async (id: string) => response<StoryAnalytics>({
+    storyId: id,
+    totalViews: 24800,
+    uniqueReaders: 9100,
+    averageReadTime: 14,
+    completionRate: 68,
+    chapterDropoff: [1, 2, 3, 4].map((chapterNumber) => ({ chapterNumber, dropRate: 12 + chapterNumber * 4 })),
+    pageHeatmap: [1, 2, 3, 4, 5].map((pageNumber) => ({ pageNumber, avgTimeSpent: 45 + pageNumber * 9 })),
+    readerLocations: [{ country: 'Local demo', count: 100 }],
+    dailyViews: Array.from({ length: 7 }).map((_, index) => ({ date: `Day ${index + 1}`, count: 200 + index * 30 }))
+  })
 }
 
 export const chaptersApi = {
-  list: (storyId: string) => apiClient.get(`/stories/${storyId}/chapters`),
-  get: (storyId: string, chapterId: string) =>
-    apiClient.get(`/stories/${storyId}/chapters/${chapterId}`),
-  create: (storyId: string, data: unknown) =>
-    apiClient.post(`/stories/${storyId}/chapters`, data),
-  update: (storyId: string, chapterId: string, data: unknown) =>
-    apiClient.patch(`/stories/${storyId}/chapters/${chapterId}`, data),
-  publish: (storyId: string, chapterId: string) =>
-    apiClient.post(`/stories/${storyId}/chapters/${chapterId}/publish`),
-  schedule: (storyId: string, chapterId: string, scheduledAt: string) =>
-    apiClient.post(`/stories/${storyId}/chapters/${chapterId}/schedule`, { scheduledAt }),
-  versions: (storyId: string, chapterId: string) =>
-    apiClient.get(`/stories/${storyId}/chapters/${chapterId}/versions`),
-  restoreVersion: (storyId: string, chapterId: string, versionId: string) =>
-    apiClient.post(`/stories/${storyId}/chapters/${chapterId}/versions/${versionId}/restore`)
+  list: async (storyId: string) => {
+    const state = readState()
+    const story = findStory(state, storyId)
+    const items = state.chapters
+      .filter((chapter) => chapter.storyId === (story?._id ?? storyId))
+      .sort((a, b) => a.number - b.number)
+      .map(({ _id, number, title, wordCount, isPublished, publishedAt, scheduledAt }) => ({ _id, number, title, wordCount, isPublished, publishedAt, scheduledAt }))
+    return response({ items, total: items.length })
+  },
+  get: async (storyId: string, chapterId: string) => {
+    const state = readState()
+    const story = findStory(state, storyId)
+    const chapter = state.chapters.find((c) => c._id === chapterId && (!story || c.storyId === story._id))
+    if (!chapter) throw new Error('Chapter not found')
+    return response(chapter)
+  },
+  create: async (storyId: string, data: Partial<Chapter>) => {
+    const state = readState()
+    const story = findStory(state, storyId)
+    if (!story) throw new Error('Story not found')
+    const now = new Date().toISOString()
+    const chapter: Chapter = {
+      _id: `chapter-${crypto.randomUUID()}`,
+      storyId: story._id,
+      number: data.number ?? state.chapters.filter((c) => c.storyId === story._id).length + 1,
+      title: data.title ?? 'Untitled Chapter',
+      content: data.content ?? '',
+      wordCount: words(data.content ?? ''),
+      isPublished: false,
+      createdAt: now,
+      updatedAt: now
+    }
+    state.chapters.push(chapter)
+    story.chapterCount += 1
+    story.updatedAt = now
+    writeState(state)
+    return response(chapter as ChapterListItem)
+  },
+  update: async (storyId: string, chapterId: string, data: Partial<Chapter> & { word_count?: number }) => {
+    const state = readState()
+    const story = findStory(state, storyId)
+    const chapter = state.chapters.find((c) => c._id === chapterId)
+    if (!chapter) throw new Error('Chapter not found')
+    chapter.title = data.title ?? chapter.title
+    chapter.content = data.content ?? chapter.content
+    chapter.wordCount = data.wordCount ?? data.word_count ?? words(chapter.content)
+    chapter.updatedAt = new Date().toISOString()
+    if (story) {
+      story.wordCount = state.chapters.filter((c) => c.storyId === story._id).reduce((sum, c) => sum + c.wordCount, 0)
+      story.updatedAt = chapter.updatedAt
+    }
+    writeState(state)
+    return response(chapter)
+  },
+  publish: async (_storyId: string, chapterId: string) => {
+    const state = readState()
+    const chapter = state.chapters.find((c) => c._id === chapterId)
+    if (chapter) {
+      chapter.isPublished = true
+      chapter.publishedAt = new Date().toISOString()
+    }
+    writeState(state)
+    return response(chapter ?? { ok: true })
+  },
+  schedule: async () => response({ ok: true }),
+  versions: async () => response({ items: [] }),
+  restoreVersion: async () => response({ ok: true })
 }
 
 export const progressApi = {
-  get: (storyId: string) => apiClient.get(`/progress/${storyId}`),
-  update: (storyId: string, data: unknown) =>
-    apiClient.put(`/progress/${storyId}`, data)
+  get: async (storyId: string) => response(readState().progress[storyId] ?? null),
+  update: async (storyId: string, data: Partial<ReadingProgress>) => {
+    const state = readState()
+    state.progress[storyId] = { ...(state.progress[storyId] as ReadingProgress), ...data, _id: `progress-${storyId}`, userId: currentUser()._id, storyId, lastReadAt: new Date().toISOString(), bookmarks: [], notes: [], highlights: [] }
+    writeState(state)
+    return response(state.progress[storyId])
+  }
 }
 
 export const commentsApi = {
-  list: (storyId: string, chapterId?: string) =>
-    apiClient.get(`/stories/${storyId}/comments`, { params: { chapterId } }),
-  create: (storyId: string, data: unknown) =>
-    apiClient.post(`/stories/${storyId}/comments`, data),
-  like: (commentId: string) => apiClient.post(`/comments/${commentId}/like`),
-  delete: (commentId: string) => apiClient.delete(`/comments/${commentId}`)
+  list: async (storyId: string, chapterId?: string) => response({ items: readState().comments.filter((c) => c.storyId === storyId && (!chapterId || c.chapterId === chapterId)) }),
+  create: async (storyId: string, data: { content?: string; chapterId?: string }) => {
+    const state = readState()
+    const comment = { _id: `comment-${crypto.randomUUID()}`, storyId, chapterId: data.chapterId, author: currentUser(), content: data.content ?? '', likeCount: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
+    state.comments.push(comment)
+    writeState(state)
+    return response(comment)
+  },
+  like: async () => response({ ok: true }),
+  delete: async () => response({ ok: true })
 }
 
 export const aiApi = {
-  analyze: (storyId: string) => apiClient.post(`/ai/analyze/${storyId}`),
-  generateTags: (content: string) => apiClient.post('/ai/tags', { content }),
-  grammarCheck: (content: string) => apiClient.post('/ai/grammar', { content }),
-  previouslySummary: (storyId: string, upToChapter: number) =>
-    apiClient.post('/ai/previously', { storyId, upToChapter }),
-  generateCover: (summary: string) => apiClient.post('/ai/cover', { summary }),
-  tts: (chapterId: string) => apiClient.get(`/ai/tts/${chapterId}`, { responseType: 'blob' })
+  analyze: async () => response({ readability: 'Warm, vivid, and serial-friendly.' }),
+  generateTags: async (content: string) => {
+    const bank = ['atmospheric', 'character-driven', 'mystery', 'tender', 'high stakes', 'local draft']
+    return response({ tags: bank.filter((_, index) => index < Math.max(3, Math.min(6, Math.ceil(words(content) / 120)))) })
+  },
+  grammarCheck: async () => response({ suggestions: ['Demo mode: no grammar issues found.'] }),
+  previouslySummary: async () => response({ summary: 'Previously, our characters crossed a threshold and found a question waiting.' }),
+  generateCover: async () => response({ coverImage: null }),
+  tts: async () => response(new Blob(['Demo audio is unavailable offline.'], { type: 'text/plain' }))
 }
 
 export const usersApi = {
-  search: (q: string) => apiClient.get('/users/search', { params: { q, limit: 5 } }),
-  profile: (username: string) => apiClient.get(`/users/${username}`),
-  stories: (username: string) => apiClient.get(`/users/${username}/stories`),
-  follow: (username: string) => apiClient.post(`/users/${username}/follow`),
-  updateProfile: (data: FormData) =>
-    apiClient.patch('/users/me', data, { headers: { 'Content-Type': 'multipart/form-data' } })
+  search: async (q: string) => {
+    const lower = q.toLowerCase()
+    const items = readState().users.filter((u) => [u.username, u.displayName, u.bio ?? ''].join(' ').toLowerCase().includes(lower)).slice(0, 5)
+    return response({ items })
+  },
+  profile: async (username: string) => {
+    const user = readState().users.find((u) => u.username === username || u._id === username) ?? currentUser()
+    return response(user)
+  },
+  stories: async (username: string) => {
+    const state = readState()
+    const user = state.users.find((u) => u.username === username || u._id === username) ?? currentUser()
+    return response({ items: state.stories.filter((s) => s.author._id === user._id).map(toListItem) })
+  },
+  follow: async (_username: string) => response({ following: true }),
+  updateProfile: async (form: FormData) => {
+    const updated = { ...currentUser(), displayName: String(form.get('displayName') ?? currentUser().displayName), bio: String(form.get('bio') ?? currentUser().bio ?? '') }
+    return response(updated)
+  }
 }

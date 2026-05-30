@@ -267,7 +267,7 @@ export default function WriterPage() {
       setActiveChapterId(data._id)
       setTitle(data.title ?? '')
       setContent(data.content ?? '')
-      setWordCount(data.wordCount ?? data.word_count ?? 0)
+      setWordCount(data.wordCount ?? 0)
       setSidebarOpen(false)
     } catch {
       addToast({ title: 'Failed to load chapter', variant: 'error' })

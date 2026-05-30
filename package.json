@@ -7,12 +7,9 @@
     "packages/*"
   ],
   "scripts": {
-    "dev": "concurrently \"yarn workspace @crail/web dev\" \"yarn workspace @crail/api dev\"",
-    "build": "yarn workspaces run build",
-    "lint": "yarn workspaces run lint"
-  },
-  "devDependencies": {
-    "concurrently": "^8.2.0"
+    "dev": "npm run dev --workspace @crail/web",
+    "build": "npm run build --workspace @crail/web",
+    "lint": "npm run lint --workspace @crail/web"
   },
   "engines": {
     "node": ">=18.0.0"
