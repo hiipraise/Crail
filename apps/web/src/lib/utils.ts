@@ -57,13 +57,46 @@ export function applyBionicReading(text: string): string {
   })
 }
 
+export function splitParagraphs(content: string): string[] {
+  return (content ?? '')
+    .replace(/\r\n?/g, '\n')
+    .split(/\n\s*\n+/)
+    .map((paragraph) => paragraph.trim())
+    .filter(Boolean)
+}
+
+/**
+ * Groups whole paragraphs into pages without cutting a paragraph in half.
+ * A paragraph longer than the page budget still gets a page of its own.
+ */
+export function paginateParagraphs(paragraphs: string[], charsPerPage = 2800): string[][] {
+  const pages: string[][] = []
+  let current: string[] = []
+  let size = 0
+
+  for (const paragraph of paragraphs) {
+    const length = paragraph.length + 2 // + paragraph separator
+    if (current.length > 0 && size + length > charsPerPage) {
+      pages.push(current)
+      current = []
+      size = 0
+    }
+    current.push(paragraph)
+    size += length
+  }
+  if (current.length > 0) pages.push(current)
+
+  return pages.length > 0 ? pages : [[]]
+}
+
 export function estimatePages(content: string, charsPerPage = 2800): number {
-  return Math.max(1, Math.ceil((content ?? '').length / charsPerPage))
+  return paginateParagraphs(splitParagraphs(content), charsPerPage).length
 }
 
 export function getPageContent(content: string, page: number, charsPerPage = 2800): string {
-  const start = (page - 1) * charsPerPage
-  return (content ?? '').slice(start, start + charsPerPage)
+  const pages = paginateParagraphs(splitParagraphs(content), charsPerPage)
+  const index = Math.min(Math.max(1, Math.floor(page) || 1), pages.length) - 1
+  return pages[index].join('\n\n')
 }
 
 export function debounce<T extends (...args: any[]) => void>(fn: T, ms: number) {

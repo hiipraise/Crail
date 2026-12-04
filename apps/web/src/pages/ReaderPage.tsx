@@ -27,7 +27,7 @@ export default function ReaderPage() {
     currentPage, totalPages, settings,
     setPage, setTotalPages, setChapter: setStoreChapter,
     updateSettings, toggleFocusMode, toggleBionicMode,
-    addBookmark, bookmarks
+    addBookmark, removeBookmark, bookmarks
   } = useReaderStore()
 
   useEffect(() => {
@@ -45,7 +45,7 @@ export default function ReaderPage() {
         try {
           const prog = await progressApi.get(storyId)
           if (prog.data?.chapterId === chapterId && prog.data?.pageNumber) {
-            setPage(prog.data.pageNumber)
+            setPage(Math.min(Math.max(1, prog.data.pageNumber), pages))
           }
         } catch { /* no saved progress */ }
       } catch {
@@ -59,7 +59,7 @@ export default function ReaderPage() {
 
   // Save progress on page change
   useEffect(() => {
-    if (!storyId || !chapterId || !chapter) return
+    if (!storyId || !chapterId || !chapter || totalPages < 1) return
     const timeout = setTimeout(() => {
       progressApi.update(storyId, {
         chapterId,
@@ -69,10 +69,18 @@ export default function ReaderPage() {
       }).catch(() => {})
     }, 2000)
     return () => clearTimeout(timeout)
-  }, [currentPage, storyId, chapterId])
+  }, [currentPage, totalPages, chapter, storyId, chapterId])
 
   const handleBookmarkPage = useCallback(() => {
     if (!chapterId) return
+    const existing = bookmarks.find(
+      (b) => b.chapterId === chapterId && b.pageNumber === currentPage
+    )
+    if (existing) {
+      removeBookmark(existing._id)
+      setShowBookmarkToast(false)
+      return
+    }
     addBookmark({
       _id: `${chapterId}-${currentPage}`,
       chapterId,
@@ -82,7 +90,7 @@ export default function ReaderPage() {
     setShowBookmarkToast(true)
     if ('vibrate' in navigator) navigator.vibrate(50)
     setTimeout(() => setShowBookmarkToast(false), 2000)
-  }, [chapterId, currentPage, addBookmark])
+  }, [chapterId, currentPage, addBookmark, removeBookmark, bookmarks])
 
   const pageContent = chapter
     ? getPageContent(chapter.content, currentPage)

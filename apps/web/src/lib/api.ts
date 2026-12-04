@@ -260,7 +260,22 @@ export const chaptersApi = {
     const story = findStory(state, storyId)
     const chapter = state.chapters.find((c) => c._id === chapterId && (!story || c.storyId === story._id))
     if (!chapter) throw new Error('Chapter not found')
-    return response(chapter)
+
+    // Resolve neighbours from the story's chapters so the reader can always
+    // navigate, instead of relying on pre-baked previousChapter/nextChapter ids.
+    const siblings = state.chapters
+      .filter((c) => c.storyId === chapter.storyId)
+      .sort((a, b) => a.number - b.number)
+    const publishedSiblings = siblings.filter((c) => c.isPublished)
+    const pool = chapter.isPublished && publishedSiblings.length > 0 ? publishedSiblings : siblings
+    const previous = pool.filter((c) => c.number < chapter.number).pop()
+    const next = pool.find((c) => c.number > chapter.number)
+
+    return response({
+      ...chapter,
+      previousChapter: previous?._id,
+      nextChapter: next?._id
+    })
   },
   create: async (storyId: string, data: Partial<Chapter>) => {
     const state = readState()
@@ -319,7 +334,21 @@ export const progressApi = {
   get: async (storyId: string) => response(readState().progress[storyId] ?? null),
   update: async (storyId: string, data: Partial<ReadingProgress>) => {
     const state = readState()
-    state.progress[storyId] = { ...(state.progress[storyId] as ReadingProgress), ...data, _id: `progress-${storyId}`, userId: currentUser()._id, storyId, lastReadAt: new Date().toISOString(), bookmarks: [], notes: [], highlights: [] }
+    const existing = state.progress[storyId]
+    state.progress[storyId] = {
+      _id: existing?._id ?? `progress-${storyId}`,
+      userId: existing?.userId ?? currentUser()._id,
+      storyId,
+      chapterId: data.chapterId ?? existing?.chapterId ?? '',
+      chapterNumber: data.chapterNumber ?? existing?.chapterNumber ?? 0,
+      pageNumber: data.pageNumber ?? existing?.pageNumber ?? 1,
+      progress: data.progress ?? existing?.progress ?? 0,
+      lastReadAt: new Date().toISOString(),
+      // Saving a page position must never discard annotations already stored here.
+      bookmarks: data.bookmarks ?? existing?.bookmarks ?? [],
+      notes: data.notes ?? existing?.notes ?? [],
+      highlights: data.highlights ?? existing?.highlights ?? []
+    }
     writeState(state)
     return response(state.progress[storyId])
   }
