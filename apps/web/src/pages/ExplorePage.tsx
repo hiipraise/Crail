@@ -1,5 +1,5 @@
 // src/pages/ExplorePage.tsx
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useMemo } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { Search, SlidersHorizontal, X } from 'lucide-react'
@@ -51,9 +51,15 @@ export default function ExplorePage() {
 
   useEffect(() => { load(true) }, [sort, genre, query])
 
-  const handleSearch = debounce((value: string) => {
-    setSearchParams((p) => { p.set('q', value); return p })
-  }, 400)
+  // One debouncer for the life of the page, not a new timer on every render.
+  const handleSearch = useMemo(
+    () => debounce((value: string) => {
+      setSearchParams((p) => { p.set('q', value); return p })
+    }, 400),
+    [setSearchParams]
+  )
+
+  useEffect(() => () => handleSearch.cancel(), [handleSearch])
 
   return (
     <div className="pb-24 md:pb-8">

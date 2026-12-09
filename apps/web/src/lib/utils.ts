@@ -99,12 +99,16 @@ export function getPageContent(content: string, page: number, charsPerPage = 280
   return pages[index].join('\n\n')
 }
 
-export function debounce<T extends (...args: any[]) => void>(fn: T, ms: number) {
-  let timer: ReturnType<typeof setTimeout>
-  return (...args: Parameters<T>) => {
+export type Debounced<F extends (...args: any[]) => void> = F & { cancel: () => void }
+
+export function debounce<T extends (...args: any[]) => void>(fn: T, ms: number): Debounced<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const debounced = ((...args: Parameters<T>) => {
     clearTimeout(timer)
     timer = setTimeout(() => fn(...args), ms)
-  }
+  }) as Debounced<T>
+  debounced.cancel = () => clearTimeout(timer)
+  return debounced
 }
 
 export function getGenreColor(genre: string): string {

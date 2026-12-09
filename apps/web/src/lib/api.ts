@@ -1,5 +1,6 @@
 import type { Chapter, ChapterListItem, ReadingProgress, Story, StoryAnalytics, User } from '@/types'
 import { demoChapters, demoComments, demoStories, demoUsers, toListItem } from '@/lib/mockData'
+import { readJson, StorageError, writeJson, type WriteResult } from '@/lib/storage'
 
 // Frontend-only data layer. It intentionally mimics the tiny subset of the old
 // HTTP client response shape ({ data }) so existing screens can stay focused on
@@ -18,6 +19,7 @@ type ClientState = {
 type Query = Record<string, unknown> | undefined
 
 const STATE_KEY = 'crail_frontend_state_v2'
+const STATE_VERSION = 2
 const LATENCY = 160
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
@@ -39,17 +41,41 @@ function initialState(): ClientState {
   }
 }
 
-function readState(): ClientState {
-  try {
-    const raw = localStorage.getItem(STATE_KEY)
-    return raw ? { ...initialState(), ...JSON.parse(raw) } : initialState()
-  } catch {
-    return initialState()
+// Holds the newest state when a write failed, so the session keeps the work.
+let fallbackState: ClientState | null = null
+
+// Stored blobs older than STATE_VERSION are lifted to the current shape here.
+function migrateState(raw: unknown): Partial<ClientState> {
+  if (!raw || typeof raw !== 'object') return {}
+  const data = raw as Record<string, unknown>
+  const version = typeof data.version === 'number' ? data.version : 0
+
+  if (version < 1) {
+    data.likedStoryIds = Array.isArray(data.likedStoryIds) ? data.likedStoryIds : []
+    data.bookmarkedStoryIds = Array.isArray(data.bookmarkedStoryIds) ? data.bookmarkedStoryIds : []
+    data.progress = data.progress && typeof data.progress === 'object' ? data.progress : {}
   }
+
+  delete data.version
+  return data as Partial<ClientState>
 }
 
-function writeState(state: ClientState) {
-  localStorage.setItem(STATE_KEY, JSON.stringify(state))
+function readState(): ClientState {
+  if (fallbackState) return clone(fallbackState)
+  return { ...initialState(), ...migrateState(readJson(STATE_KEY)) }
+}
+
+// Saves the state. A failed write keeps the data in memory and reports the failure.
+function writeState(state: ClientState): WriteResult {
+  const result = writeJson(STATE_KEY, { ...state, version: STATE_VERSION })
+  fallbackState = result.ok ? null : clone(state)
+  return result
+}
+
+// Saves the state and throws when the browser cannot store it.
+function persist(state: ClientState) {
+  const result = writeState(state)
+  if (!result.ok) throw new StorageError(result.failure, result.message)
 }
 
 function currentUser(): User {
@@ -146,7 +172,7 @@ export const authApi = {
       joinedAt: new Date().toISOString()
     }
     state.users = [user, ...state.users.filter((u) => u.username !== user.username)]
-    writeState(state)
+    persist(state)
     return response({ user, token: `frontend-demo-${user._id}` })
   },
   forgotPassword: async (_email: string) => response({ message: 'Demo reset link generated locally.' }),
@@ -192,7 +218,7 @@ export const storiesApi = {
       updatedAt: now
     }
     state.stories = [story, ...state.stories]
-    writeState(state)
+    persist(state)
     return response(story)
   },
   update: async (id: string, form: FormData) => {
@@ -202,14 +228,14 @@ export const storiesApi = {
     story.title = String(form.get('title') ?? story.title)
     story.description = String(form.get('description') ?? story.description)
     story.updatedAt = new Date().toISOString()
-    writeState(state)
+    persist(state)
     return response(story)
   },
   delete: async (id: string) => {
     const state = readState()
     state.stories = state.stories.filter((s) => s._id !== id)
     state.chapters = state.chapters.filter((c) => c.storyId !== id)
-    writeState(state)
+    persist(state)
     return response({ ok: true })
   },
   like: async (id: string) => {
@@ -219,7 +245,7 @@ export const storiesApi = {
       state.likedStoryIds.push(story._id)
       story.likeCount += 1
     }
-    writeState(state)
+    persist(state)
     return response({ liked: true, likeCount: story?.likeCount ?? 0 })
   },
   bookmark: async (id: string) => {
@@ -229,7 +255,7 @@ export const storiesApi = {
       state.bookmarkedStoryIds.push(story._id)
       story.bookmarkCount += 1
     }
-    writeState(state)
+    persist(state)
     return response({ bookmarked: true, bookmarkCount: story?.bookmarkCount ?? 0 })
   },
   analytics: async (id: string) => response<StoryAnalytics>({
@@ -296,7 +322,7 @@ export const chaptersApi = {
     state.chapters.push(chapter)
     story.chapterCount += 1
     story.updatedAt = now
-    writeState(state)
+    persist(state)
     return response(chapter as ChapterListItem)
   },
   update: async (storyId: string, chapterId: string, data: Partial<Chapter> & { word_count?: number }) => {
@@ -312,7 +338,7 @@ export const chaptersApi = {
       story.wordCount = state.chapters.filter((c) => c.storyId === story._id).reduce((sum, c) => sum + c.wordCount, 0)
       story.updatedAt = chapter.updatedAt
     }
-    writeState(state)
+    persist(state)
     return response(chapter)
   },
   publish: async (_storyId: string, chapterId: string) => {
@@ -322,7 +348,7 @@ export const chaptersApi = {
       chapter.isPublished = true
       chapter.publishedAt = new Date().toISOString()
     }
-    writeState(state)
+    persist(state)
     return response(chapter ?? { ok: true })
   },
   schedule: async () => response({ ok: true }),
@@ -349,7 +375,7 @@ export const progressApi = {
       notes: data.notes ?? existing?.notes ?? [],
       highlights: data.highlights ?? existing?.highlights ?? []
     }
-    writeState(state)
+    persist(state)
     return response(state.progress[storyId])
   }
 }
@@ -360,7 +386,7 @@ export const commentsApi = {
     const state = readState()
     const comment = { _id: `comment-${crypto.randomUUID()}`, storyId, chapterId: data.chapterId, author: currentUser(), content: data.content ?? '', likeCount: 0, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }
     state.comments.push(comment)
-    writeState(state)
+    persist(state)
     return response(comment)
   },
   like: async () => response({ ok: true }),

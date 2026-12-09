@@ -33,14 +33,14 @@ do nothing, and features whose types/APIs exist but whose UI was never built.
 | Status | Items |
 |---|---|
 | ✅ Done | **B1.1**, **B1.2**, **B2.1** — fixed in `4411caf`; small residues noted per item |
+| ✅ Done (sprint 1) | **B0.2**, **B0.3** — hardened writes, versioned blob, real autosave in the writer and Explore |
 | 🟡 Partial | **B2.2** — paragraph-aware pages ship; zoom, re-pagination and key/swipe input do not |
 | ⬜ Open | everything else |
 
 ### New findings from this audit (not in the first pass)
 
-1. **`WriterPage.saveChapter` has `try/finally` with no `catch`.** A failed write still sets
-   `saving` back to false and the toolbar reads "Saved". Same class of lie as B0.2, different
-   place — fix both together.
+1. ~~**`WriterPage.saveChapter` has `try/finally` with no `catch`.**~~ Fixed with B0.2/B0.3: the
+   save now reports a real failure through `useAutosave`.
 2. **`apiClient.post` answers any unknown path with `refreshToken`** (`api.ts`, the final
    `return authApi.refreshToken(...)`). A typo in a path silently signs the caller in as
    `currentUser()` instead of failing. This is part of B0.5.
@@ -85,25 +85,34 @@ data (`progress`, `likes`, `bookmarks`) by user id; give annotations one owner.
 **Done when:** signing out and back in shows the same profile/data, and no module reads `crail-auth`
 directly except the auth store.
 
-### B0.2 — Harden writes · S ⬜
-**Problem:** `writeState` is a bare `localStorage.setItem`. When quota is exceeded (long chapters
-in a small browser quota) it throws inside a save that ends in `try/finally` with no `catch`, so the
-author is told "Auto-saved" (WriterPage toolbar and status line) while nothing was written.
-**Do:** wrap writes, return a result, surface a real "couldn't save — storage full" toast, keep an
-in-memory fallback, and add a `crail_frontend_state` version field + migration function.
-**Done when:** forcing a quota error shows an error toast and no false "Saved" state.
+### B0.2 — Harden writes · S ✅ DONE
+**Was:** `writeState` was a bare `localStorage.setItem`. A quota error threw inside a save that ended
+in `try/finally` with no `catch`, so the author was told "Auto-saved" while nothing was written.
+**Now:** `lib/storage.ts` owns browser storage. `writeJson` catches quota and blocked-storage errors
+and returns a result; `StorageError` carries the message. `api.ts` wraps every write in `persist()`,
+which throws on failure, keeps the newest state in memory (`fallbackState`) so the tab stays usable,
+and stamps the blob with `version: 2`. `migrateState` lifts the old unversioned blob.
+**Verified in the browser:** with `localStorage.setItem` patched to throw `QuotaExceededError`,
+typing shows "Not saved", a "Could not save" toast appears, and the text stays in the editor.
+**Residue:** reader progress saves still swallow the error (`ReaderPage` uses `.catch(() => {})`);
+surface that in B3.5.
 
-### B0.3 — Real autosave · M ⬜
-**Problem:** `const saveChapter = debounce(...)` is created **inside the component body**
-(`WriterPage`), so every render makes a fresh debouncer with a fresh timer. Debouncing therefore
-never works, timers stack, and closing the tab within 1.5 s loses the last edits. `ExplorePage` has
-the same bug (`const handleSearch = debounce(...)` in the body), where it fires one URL update per
-keystroke. The toolbar also shows the literal text "Auto-saved" whenever a save is not running —
-including before the first save.
-**Do:** one `useAutosave` hook — stable debounced callback via ref, flush on unmount / route change /
-`beforeunload`, save status derived from real promise state, and dirty-chapter tracking in the store.
-**Done when:** typing then immediately navigating away never loses text; "Saving…" only resolves to
-"Saved" after the write succeeded.
+### B0.3 — Real autosave · M ✅ DONE
+**Was:** `const saveChapter = debounce(...)` was created **inside the component body**
+(`WriterPage`), so every render made a fresh debouncer with a fresh timer. Debouncing never worked,
+timers stacked, and closing the tab within 1.5 s lost the last edits. The toolbar also showed a
+hard-coded "Auto-saved" whenever a save was not running. `ExplorePage` had the same bug for search.
+**Now:** `hooks/useAutosave.ts` keeps one debounced save in refs across renders, sets `pending` on
+every edit, and resolves to `saved` or `error` from the real promise. It flushes on unmount, on
+`beforeunload` and on `pagehide`. `WriterPage` flushes before switching chapters and before publish,
+shows "Unsaved changes / Saving… / Saved / Not saved", and toasts a real failure. `ExplorePage`
+builds its debouncer with `useMemo` and cancels it on unmount; `debounce()` now returns a
+`cancel` method.
+**Verified in the browser:** typing shows "Unsaved changes" → 1.5 s later the text is in
+`crail_frontend_state_v2` and the label reads "Saved"; typing then leaving the route at once still
+persists the new sentence.
+**Residue:** the `beforeunload` flush only works while a save reaches storage before its first
+`await`. Keep that rule for any future save path.
 
 ### B0.4 — Seed data consistency · S ⬜
 **Problem:** seeded chapters claim `wordCount: 4200 + index * 130` in `mockData.ts` but the chapter
@@ -394,7 +403,7 @@ the rest of B2.2.
 
 | Sprint | Contents | Exit criteria |
 |--------|----------|---------------|
-| **1 — Stop the bleeding** | B0.2, B0.3, B1.3, B1.4, B1.5, B1.7 | No data loss on reload; no HTML injection; library/bookmark/like state honest |
+| **1 — Stop the bleeding** | ✅ B0.2, ✅ B0.3 done. Next: B1.3, B1.4, B1.5, B1.7 | No data loss on reload; no HTML injection; library/bookmark/like state honest |
 | **2 — Finish identity & reading** | B1.6, B1.8, B1.9, B1.10, B0.1, B0.4, B0.5, B2.2 (remainder), B2.10 | Sign-in is real, per-user data is isolated, zoom is real, pagination repaginates |
 | **3 — Finish writing** | B2.1 (end card), B2.4-B2.8, B2.13 | Publish/unpublish/delete/schedule, story settings, working sorts |
 | **4 — Finish the surface** | B2.3, B2.9, B2.11, B2.12, B3.1-B3.6 | Comments live, zero inert controls, tests green, a11y pass |
