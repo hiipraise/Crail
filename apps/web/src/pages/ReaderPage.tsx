@@ -12,7 +12,7 @@ import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { chaptersApi, progressApi } from '@/lib/api'
 import { useReaderStore } from '@/store/readerStore'
-import { applyBionicReading, estimatePages, getPageContent } from '@/lib/utils'
+import { estimatePages, getPageContent, splitParagraphs } from '@/lib/utils'
 import type { Chapter } from '@/types'
 
 export default function ReaderPage() {
@@ -278,43 +278,13 @@ export default function ReaderPage() {
                 </div>
               )}
 
-              {/* Page content */}
+                            {/* Page content — React nodes, so author text can never run as HTML */}
               <div
                 className={`${fontClass} text-foreground leading-relaxed`}
                 style={{ fontSize: settings.fontSize, ...lineSpacingStyle }}
-                dangerouslySetInnerHTML={{
-                  __html: (() => {
-                    // Normalize: collapse 3+ newlines to 2, ensure single \n between text becomes \n\n
-                    const normalized = displayContent
-                      .replace(/\r\n/g, '\n')
-                      .replace(/\r/g, '\n')
-                      .replace(/\n{3,}/g, '\n\n')
-                      .replace(/([^\n])\n([^\n])/g, '$1\n\n$2')
-                      .trim()
-
-                    // Split into paragraphs on double newline
-                    const paragraphs = normalized
-                      .split(/\n\n+/)
-                      .map((p) => p.trim())
-                      .filter(Boolean)
-
-                    if (paragraphs.length === 0) return ''
-
-                    // Apply bionic reading per paragraph if enabled
-                    const rendered = paragraphs.map((p) => {
-                      const text = settings.isBionicMode
-                        ? p.replace(/\b(\w+)\b/g, (word) => {
-                            const half = Math.ceil(word.length / 2)
-                            return `<strong>${word.slice(0, half)}</strong>${word.slice(half)}`
-                          })
-                        : p
-                      return `<p class="mt-0 mb-4 last:mb-0">${text}</p>`
-                    })
-
-                    return rendered.join('')
-                  })()
-                }}
-              />
+              >
+                <ChapterBody content={displayContent} bionic={settings.isBionicMode} />
+              </div>
 
               {/* Page number */}
               <div className="absolute bottom-6 left-0 right-0 flex justify-center">
@@ -400,5 +370,39 @@ export default function ReaderPage() {
         )}
       </AnimatePresence>
     </div>
+  )
+}
+
+/** Renders paragraphs as React nodes. Author text is never parsed as HTML. */
+function ChapterBody({ content, bionic }: { content: string; bionic: boolean }) {
+  const paragraphs = splitParagraphs(content)
+  if (paragraphs.length === 0) return null
+
+  return (
+    <>
+      {paragraphs.map((paragraph, index) => (
+        <p key={index} className="mt-0 mb-4 last:mb-0">
+          {bionic ? <BionicText text={paragraph} /> : paragraph}
+        </p>
+      ))}
+    </>
+  )
+}
+
+function BionicText({ text }: { text: string }) {
+  const parts = text.split(/(\s+)/).filter(Boolean)
+  return (
+    <>
+      {parts.map((part, index) => {
+        if (/^\s+$/.test(part)) return part
+        const half = Math.ceil(part.length / 2)
+        return (
+          <span key={index}>
+            <strong>{part.slice(0, half)}</strong>
+            {part.slice(half)}
+          </span>
+        )
+      })}
+    </>
   )
 }

@@ -100,6 +100,11 @@ export default function StoryPage() {
         const rawItems: Record<string, any>[] =
           chapRes.data.items ?? chapRes.data ?? [];
         setChapters(rawItems.map(normalizeChapter));
+
+        // 3. Hydrate the reader's own like/bookmark state from storage.
+        const engagement = await storiesApi.engagement(fetched._id);
+        setLiked(engagement.data.liked);
+        setBookmarked(engagement.data.bookmarked);
       } catch (err) {
         console.error("StoryPage load error:", err);
         navigate("/explore", { replace: true });
@@ -115,11 +120,15 @@ export default function StoryPage() {
       navigate("/login");
       return;
     }
-    setLiked(!liked);
+    const next = !liked;
+    setLiked(next);
     try {
-      await storiesApi.like(story!._id);
+      const { data } = await storiesApi.like(story!._id);
+      setLiked(data.liked);
+      setStory((prev) => (prev ? { ...prev, likeCount: data.likeCount } : prev));
     } catch {
       setLiked(liked);
+      addToast({ title: "Could not update your like", variant: "error" });
     }
   };
 
@@ -128,15 +137,21 @@ export default function StoryPage() {
       navigate("/login");
       return;
     }
-    setBookmarked(!bookmarked);
-    addToast({
-      title: bookmarked ? "Removed from library" : "Added to library",
-      variant: "success",
-    });
+    const next = !bookmarked;
+    setBookmarked(next);
     try {
-      await storiesApi.bookmark(story!._id);
+      const { data } = await storiesApi.bookmark(story!._id);
+      setBookmarked(data.bookmarked);
+      setStory((prev) =>
+        prev ? { ...prev, bookmarkCount: data.bookmarkCount } : prev
+      );
+      addToast({
+        title: data.bookmarked ? "Added to library" : "Removed from library",
+        variant: "success",
+      });
     } catch {
       setBookmarked(bookmarked);
+      addToast({ title: "Could not update your library", variant: "error" });
     }
   };
 

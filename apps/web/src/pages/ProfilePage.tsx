@@ -69,15 +69,15 @@ export default function ProfilePage() {
       const form = new FormData()
       form.append('displayName', profileForm.displayName.trim())
       form.append('bio', profileForm.bio.trim())
-      await usersApi.updateProfile(form)
+      const { data } = await usersApi.updateProfile(form)
 
       const updates = {
         displayName: profileForm.displayName.trim() || profile.displayName,
         bio: profileForm.bio.trim()
       }
 
-      setProfile((prev) => prev ? { ...prev, ...updates } : prev)
-      updateUser(updates)
+      setProfile((prev) => prev ? { ...prev, ...data } : data)
+      updateUser({ displayName: data.displayName, bio: data.bio, avatar: data.avatar })
       setIsEditing(false)
       addToast({ title: 'Profile updated', variant: 'success' })
     } catch {
@@ -95,14 +95,17 @@ export default function ProfilePage() {
     try {
       const form = new FormData()
       form.append('avatar', file)
-      await usersApi.updateProfile(form)
+      const { data } = await usersApi.updateProfile(form)
 
-      const nextAvatar = URL.createObjectURL(file)
-      setProfile((prev) => prev ? { ...prev, avatar: nextAvatar } : prev)
-      updateUser({ avatar: nextAvatar })
+      // The API stores a small data URL, so the photo survives a reload.
+      setProfile((prev) => prev ? { ...prev, avatar: data.avatar } : data)
+      updateUser({ avatar: data.avatar, displayName: data.displayName, bio: data.bio })
       addToast({ title: 'Profile photo updated', variant: 'success' })
-    } catch {
-      addToast({ title: 'Failed to update profile photo', variant: 'error' })
+    } catch (err) {
+      addToast({
+        title: err instanceof Error ? err.message : 'Failed to update profile photo',
+        variant: 'error'
+      })
     } finally {
       setUploadingAvatar(false)
       event.target.value = ''

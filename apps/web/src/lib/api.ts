@@ -101,6 +101,51 @@ function findStory(state: ClientState, idOrSlug: string) {
   return state.stories.find((story) => story._id === idOrSlug || story.slug === idOrSlug)
 }
 
+const AVATAR_MAX_BYTES = 5 * 1024 * 1024
+
+function readAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(new Error('The image could not be read.'))
+    reader.readAsDataURL(file)
+  })
+}
+
+// A photo stored in localStorage must be small, so crop it to a square thumbnail.
+async function avatarDataUrl(file: File): Promise<string> {
+  if (file.size > AVATAR_MAX_BYTES) throw new Error('Pick an image smaller than 5 MB.')
+  const dataUrl = await readAsDataUrl(file)
+  try {
+    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const element = new Image()
+      element.onload = () => resolve(element)
+      element.onerror = () => reject(new Error('Not an image.'))
+      element.src = dataUrl
+    })
+    const canvas = document.createElement('canvas')
+    canvas.width = 256
+    canvas.height = 256
+    const context = canvas.getContext('2d')
+    if (!context) return dataUrl
+    const side = Math.min(image.width, image.height)
+    context.drawImage(
+      image,
+      (image.width - side) / 2,
+      (image.height - side) / 2,
+      side,
+      side,
+      0,
+      0,
+      256,
+      256
+    )
+    return canvas.toDataURL('image/jpeg', 0.85)
+  } catch {
+    return dataUrl
+  }
+}
+
 function listStories(params: Query) {
   const state = readState()
   let items = [...state.stories]
@@ -118,9 +163,28 @@ function listStories(params: Query) {
   }
   if (genre) items = items.filter((story) => story.genre.includes(genre))
   if (params?.mine) items = items.filter((story) => story.author._id === currentUser()._id)
-  if (params?.type === 'bookmarked') items = items.filter((story) => state.bookmarkedStoryIds.includes(story._id))
-  if (params?.type === 'liked') items = items.filter((story) => state.likedStoryIds.includes(story._id))
-  if (params?.type === 'history') items = items.filter((story) => Boolean(state.progress[story._id]))
+
+  // Only the types below exist. An unknown type returns nothing, never everything.
+  if (params?.type) {
+    const type = String(params.type)
+    const known = ['bookmarked', 'liked', 'history', 'reading', 'in-progress', 'completed']
+    if (!known.includes(type)) {
+      items = []
+    } else if (type === 'bookmarked') {
+      items = items.filter((story) => state.bookmarkedStoryIds.includes(story._id))
+    } else if (type === 'liked') {
+      items = items.filter((story) => state.likedStoryIds.includes(story._id))
+    } else if (type === 'history') {
+      items = items.filter((story) => Boolean(state.progress[story._id]))
+    } else if (type === 'completed') {
+      items = items.filter((story) => (state.progress[story._id]?.progress ?? 0) >= 1)
+    } else {
+      items = items.filter((story) => {
+        const entry = state.progress[story._id]
+        return Boolean(entry) && entry.progress < 1
+      })
+    }
+  }
 
   items.sort((a, b) => {
     if (sort === 'newest') return Date.parse(b.createdAt) - Date.parse(a.createdAt)
@@ -238,25 +302,39 @@ export const storiesApi = {
     persist(state)
     return response({ ok: true })
   },
+  // Toggles: a second call removes the like and lowers the count, never below zero.
   like: async (id: string) => {
     const state = readState()
     const story = findStory(state, id)
-    if (story && !state.likedStoryIds.includes(story._id)) {
-      state.likedStoryIds.push(story._id)
-      story.likeCount += 1
-    }
+    if (!story) throw new Error('Story not found')
+    const liked = !state.likedStoryIds.includes(story._id)
+    state.likedStoryIds = liked
+      ? [...state.likedStoryIds, story._id]
+      : state.likedStoryIds.filter((storyId) => storyId !== story._id)
+    story.likeCount = Math.max(0, story.likeCount + (liked ? 1 : -1))
     persist(state)
-    return response({ liked: true, likeCount: story?.likeCount ?? 0 })
+    return response({ liked, likeCount: story.likeCount })
   },
   bookmark: async (id: string) => {
     const state = readState()
     const story = findStory(state, id)
-    if (story && !state.bookmarkedStoryIds.includes(story._id)) {
-      state.bookmarkedStoryIds.push(story._id)
-      story.bookmarkCount += 1
-    }
+    if (!story) throw new Error('Story not found')
+    const bookmarked = !state.bookmarkedStoryIds.includes(story._id)
+    state.bookmarkedStoryIds = bookmarked
+      ? [...state.bookmarkedStoryIds, story._id]
+      : state.bookmarkedStoryIds.filter((storyId) => storyId !== story._id)
+    story.bookmarkCount = Math.max(0, story.bookmarkCount + (bookmarked ? 1 : -1))
     persist(state)
-    return response({ bookmarked: true, bookmarkCount: story?.bookmarkCount ?? 0 })
+    return response({ bookmarked, bookmarkCount: story.bookmarkCount })
+  },
+  engagement: async (id: string) => {
+    const state = readState()
+    const story = findStory(state, id)
+    if (!story) throw new Error('Story not found')
+    return response({
+      liked: state.likedStoryIds.includes(story._id),
+      bookmarked: state.bookmarkedStoryIds.includes(story._id)
+    })
   },
   analytics: async (id: string) => response<StoryAnalytics>({
     storyId: id,
@@ -422,7 +500,31 @@ export const usersApi = {
   },
   follow: async (_username: string) => response({ following: true }),
   updateProfile: async (form: FormData) => {
-    const updated = { ...currentUser(), displayName: String(form.get('displayName') ?? currentUser().displayName), bio: String(form.get('bio') ?? currentUser().bio ?? '') }
+    const state = readState()
+    const me = currentUser()
+    const avatarFile = form.get('avatar')
+    const avatar =
+      avatarFile instanceof File && avatarFile.size > 0
+        ? await avatarDataUrl(avatarFile)
+        : state.users.find((u) => u._id === me._id)?.avatar ?? me.avatar
+
+    const current = state.users.find((u) => u._id === me._id) ?? me
+    const updated: User = {
+      ...current,
+      displayName: String(form.get('displayName') ?? '').trim() || current.displayName,
+      bio: form.has('bio') ? String(form.get('bio') ?? '').trim() : current.bio,
+      avatar
+    }
+
+    // One record per user: the same object feeds the profile page and the story cards.
+    const others = state.users.filter((u) => u._id !== updated._id)
+    state.users = [updated, ...others]
+    state.stories = state.stories.map((story) =>
+      story.author._id === updated._id
+        ? { ...story, author: { ...story.author, displayName: updated.displayName, avatar: updated.avatar, bio: updated.bio } }
+        : story
+    )
+    persist(state)
     return response(updated)
   }
 }

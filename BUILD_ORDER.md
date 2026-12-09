@@ -34,6 +34,7 @@ do nothing, and features whose types/APIs exist but whose UI was never built.
 |---|---|
 | ✅ Done | **B1.1**, **B1.2**, **B2.1** — fixed in `4411caf`; small residues noted per item |
 | ✅ Done (sprint 1) | **B0.2**, **B0.3** — hardened writes, versioned blob, real autosave in the writer and Explore |
+| ✅ Done (sprint 1, part 2) | **B1.3**, **B1.4**, **B1.5**, **B1.7** — profile saved to the user record, real Reading tab, likes/bookmarks hydrate and toggle, reader renders text only |
 | 🟡 Partial | **B2.2** — paragraph-aware pages ship; zoom, re-pagination and key/swipe input do not |
 | ⬜ Open | everything else |
 
@@ -161,27 +162,48 @@ toggles off when the page is already bookmarked (dog-ear and fill state follow).
 **Residue:** no bookmarks list per chapter, and `addHighlight`/`addNote` still append without
 de-duplication (B4.1 will need this).
 
-### B1.3 — Profile edits revert on reload · M ⬜
-`usersApi.updateProfile` returns a merged user and **never writes state**. Settings and Profile
-both trust it, so the name/bio you save live only in the auth store until reload. The avatar path is
-worse: `URL.createObjectURL(file)` in `ProfilePage.handleAvatarChange` is a blob URL, never stored,
-dead after reload, and the avatar field is ignored by the API entirely.
-**Do:** persist display name/bio/avatar to the user record (data URL or IndexedDB for images),
-validate size, and update `state.users` so `/profile/:username` shows the change.
-**Done when:** change name + photo → hard refresh → still there.
+### B1.3 — Profile edits revert on reload · M ✅ DONE
+**Was:** `usersApi.updateProfile` returned a merged user and **never wrote state**. Settings and
+Profile both trusted it, so the name/bio you saved lived only in the auth store until reload. The
+avatar path was worse: `URL.createObjectURL(file)` was a blob URL, never stored, dead after reload,
+and the API ignored the avatar field.
+**Now:** `updateProfile` upserts the current user in `state.users`, writes display name, bio and
+avatar, and copies the new name/avatar/bio onto that author's stories, then persists once. Photo
+input is checked against 5 MB, cropped to a 256 px square JPEG data URL on a canvas, and stored in
+the blob, so a hard refresh keeps it. Profile and Settings both use the returned user, not a local
+object URL; Settings' "Change photo" button now opens a real file picker.
+**Verified in the browser:** saved display name "Audit Name 9 Dec", reloaded the page, and the
+Settings field still held it; a story card by that author showed the new name too. A 2×2 PNG upload
+was stored as a 1547-byte `data:image/jpeg` URL and was still there after a reload.
+**Residue:** a photo still costs localStorage quota; the 256 px crop keeps it near 20 KB.
 
-### B1.4 — Library "Reading" tab shows every story · S ⬜
-`LibraryPage` sends `type: 'reading'`, but `listStories` only implements `bookmarked`, `liked` and
-`history`. Unknown type falls through → all stories returned. "Continue reading" is a lie.
-**Do:** implement `reading`/`in-progress` (progress exists and `progress < 1`), add `completed`, and
-make unknown types fall back to an empty list instead of everything.
+### B1.4 — Library "Reading" tab shows every story · S ✅ DONE
+**Was:** `LibraryPage` sent `type: 'reading'`, but `listStories` only implemented `bookmarked`,
+`liked` and `history`. An unknown type fell through and returned every story, so "Continue reading"
+was a lie.
+**Now:** `listStories` implements `reading` (and `in-progress`) as "a progress record exists and
+`progress < 1`", and `completed` as "progress ≥ 1". It also keeps a list of known types; any other
+type returns an empty list, never everything. `LibraryPage` also maps the tab name `bookmarks` to
+the API type `bookmarked`; it used to send `bookmarks`, which only "worked" while unknown types
+returned everything.
+**Verified in the browser:** the Bookmarks tab listed the bookmarked story, and the Reading tab
+listed the same story once its saved progress was 0.4.
+**Residue:** completion is still `page / totalPages` from the reader, so a one-page chapter counts as
+completed at once. A "continue reading" button with position is still B2.9.
 
-### B1.5 — Likes and bookmarks can't be undone and start wrong · M ⬜
-`StoryPage` initialises `liked`/`bookmarked` to `false` without reading state, so after reload the
-story looks un-liked while the count includes you. `storiesApi.like/bookmark` only ever add; there is
-no unlike/unbookmark, and the button's optimistic state flips back on the next mount.
-**Do:** hydrate both from the state arrays on load, add unlike/unbookmark (decrement, clamp at 0),
-and derive counts from the state arrays rather than mutating counters ad hoc.
+### B1.5 — Likes and bookmarks can't be undone and start wrong · M ✅ DONE
+**Was:** `StoryPage` started `liked`/`bookmarked` at `false` without reading state, so after a reload
+the story looked un-liked while the count included you. `storiesApi.like/bookmark` only ever added,
+so there was no unlike/unbookmark.
+**Now:** `storiesApi.engagement(id)` returns the saved `liked`/`bookmarked` flags, and `StoryPage`
+calls it after load. `like` and `bookmark` are true toggles: a second call removes the id from the
+state array and lowers the count, clamped at 0. Each answer carries the new count, and the page sets
+its count from that answer, so a failed write restores the old state and shows a toast.
+**Verified in the browser:** the like button was filled after a reload, a second click removed the
+like and the count went 18301 → 18300. The bookmark button was filled after a reload and a second
+click removed it, 7201 → 7200, and the story left the Bookmarks tab.
+**Residue:** counts are still stored numbers, not derived, because the seed counts include other
+readers. `likeCount` can still be edited out of step by other code that writes it directly.
 
 ### B1.6 — Sign-in accepts anything · L ⬜
 `authApi.login` looks up a user by username/email and, on miss, **logs you in anyway** as
@@ -193,13 +215,17 @@ tab is signed out, and `refreshToken` exists in the store but nothing calls it.
 email/username; persist to `localStorage` with an expiry, and hydrate auth once at boot.
 **Done when:** wrong password fails visibly, duplicate email is rejected, and a new tab stays signed in.
 
-### B1.7 — Reader renders author text as HTML · M 🔴 security ⬜
-`ReaderPage` builds the chapter body into a string and passes it to `dangerouslySetInnerHTML`. A
-writer typing `<img onerror=…>` executes in every reader's browser; `<` and `&` also corrupt prose.
-Bionic mode makes it worse by string-concatenating `<strong>` tags.
-**Do:** build paragraphs as React nodes from `splitParagraphs(content)`, escape by construction, and
-keep bionic emphasis as `<strong>` elements, not string concatenation.
-**Done when:** a chapter containing `<img src=x onerror=alert(1)>` renders as text.
+### B1.7 — Reader renders author text as HTML · M 🔴 security ✅ DONE
+**Was:** `ReaderPage` built the chapter body into a string and passed it to
+`dangerouslySetInnerHTML`. A writer typing `<img onerror=…>` ran in every reader's browser, and `<`
+and `&` also corrupted prose. Bionic mode made it worse by joining `<strong>` tags into the string.
+**Now:** `ChapterBody` in `ReaderPage` maps `splitParagraphs(content)` to React `<p>` nodes, so text
+is escaped by React. `BionicText` splits each paragraph on whitespace and wraps the first half of
+each word in a real `<strong>` element. `dangerouslySetInnerHTML` is gone from the file.
+**Verified in the browser:** a chapter body set to `<img src=x onerror="window.__xss=1">XSS <b>bold</b>
+& done` rendered as visible text, added no `img` or `b` element to the page, ran no script, and kept
+the `&` character. Add this as a Playwright check in B3.1.
+**Residue:** reader progress saves still swallow failures (B3.5).
 
 ### B1.8 — Public profile leaks drafts and fakes 404s · M ⬜
 `usersApi.stories` returns **all** stories by the author, including `draft`, and `usersApi.profile`
@@ -403,7 +429,7 @@ the rest of B2.2.
 
 | Sprint | Contents | Exit criteria |
 |--------|----------|---------------|
-| **1 — Stop the bleeding** | ✅ B0.2, ✅ B0.3 done. Next: B1.3, B1.4, B1.5, B1.7 | No data loss on reload; no HTML injection; library/bookmark/like state honest |
+| **1 — Stop the bleeding** | ✅ B0.2, ✅ B0.3, ✅ B1.3, ✅ B1.4, ✅ B1.5, ✅ B1.7 — **sprint 1 done** | No data loss on reload; no HTML injection; library/bookmark/like state honest |
 | **2 — Finish identity & reading** | B1.6, B1.8, B1.9, B1.10, B0.1, B0.4, B0.5, B2.2 (remainder), B2.10 | Sign-in is real, per-user data is isolated, zoom is real, pagination repaginates |
 | **3 — Finish writing** | B2.1 (end card), B2.4-B2.8, B2.13 | Publish/unpublish/delete/schedule, story settings, working sorts |
 | **4 — Finish the surface** | B2.3, B2.9, B2.11, B2.12, B3.1-B3.6 | Comments live, zero inert controls, tests green, a11y pass |

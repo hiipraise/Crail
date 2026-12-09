@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import {
@@ -33,6 +33,8 @@ export default function SettingsPage() {
   const { addToast } = useUIStore()
   const [active, setActive] = useState<Section>('profile')
   const [saving, setSaving] = useState(false)
+  const [uploadingAvatar, setUploadingAvatar] = useState(false)
+  const avatarInputRef = useRef<HTMLInputElement>(null)
 
   const [profileForm, setProfileForm] = useState({
     displayName: user?.displayName ?? '',
@@ -72,6 +74,27 @@ export default function SettingsPage() {
       addToast({ title: 'Failed to save', variant: 'error' })
     } finally {
       setSaving(false)
+    }
+  }
+
+  const handleAvatarChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    setUploadingAvatar(true)
+    try {
+      const form = new FormData()
+      form.append('avatar', file)
+      const { data } = await usersApi.updateProfile(form)
+      updateUser({ avatar: data.avatar, displayName: data.displayName, bio: data.bio })
+      addToast({ title: 'Profile photo updated', variant: 'success' })
+    } catch (err) {
+      addToast({
+        title: err instanceof Error ? err.message : 'Failed to update profile photo',
+        variant: 'error'
+      })
+    } finally {
+      setUploadingAvatar(false)
+      event.target.value = ''
     }
   }
 
@@ -129,7 +152,21 @@ export default function SettingsPage() {
                     <AvatarFallback>{user?.displayName?.slice(0, 2).toUpperCase()}</AvatarFallback>
                   </Avatar>
                   <div>
-                    <Button size="sm" variant="outline">Change photo</Button>
+                    <input
+                      ref={avatarInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={handleAvatarChange}
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => avatarInputRef.current?.click()}
+                      disabled={uploadingAvatar}
+                    >
+                      {uploadingAvatar ? 'Uploading…' : 'Change photo'}
+                    </Button>
                     <p className="text-xs text-cloudy-400 mt-1">JPG, PNG or WebP. Max 5MB.</p>
                   </div>
                 </div>

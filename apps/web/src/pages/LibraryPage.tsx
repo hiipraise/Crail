@@ -28,7 +28,9 @@ export default function LibraryPage() {
       setLoading(true)
       try {
         if (tab === 'reading' || tab === 'bookmarks') {
-          const { data } = await storiesApi.list({ type: tab, pageSize: 20 })
+          // The tab name and the API type differ: Bookmarks reads the `bookmarked` list.
+          const type = tab === 'bookmarks' ? 'bookmarked' : 'reading'
+          const { data } = await storiesApi.list({ type, pageSize: 20 })
           setStories(data.items ?? [])
         } else {
           const { data } = await storiesApi.list({ mine: true, pageSize: 50 })
