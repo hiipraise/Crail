@@ -4,23 +4,57 @@ Working build order for finishing **Crail** (frontend-only story studio).
 Everything below was found by reading the code in this repo, not from guesswork.
 Work top-down: each phase assumes the previous one is done.
 
+> **Audit — 9 Dec 2026.** Re-read every file against the first version of this document.
+> Four items are now done (commit `4411caf Fix reader navigation, pagination and annotation
+> persistence`), one is half done, the rest still reproduce. Stale line numbers were replaced
+> with function names. See §0 for the status table.
+
 ---
 
 ## 0. Baseline — what is actually true today
 
-Verified on this checkout:
+Verified on this checkout on 9 Dec 2026:
 
 | Check | Result |
 |---|---|
-| `npm install` (workspace root) | OK — 476 packages |
+| `npm install` (workspace root) | OK — exit 0 |
 | `cd apps/web && npx tsc --noEmit` | **passes** (exit 0) |
-| Test files | **0** |
+| Test files | **0** (no `*.test.*`, `*.spec.*`, Vitest or Playwright config) |
 | ESLint config | **none** (`npm run lint` is just `tsc --noEmit`) |
-| Lockfile committed | **no** — `package-lock.json` is git-ignored (`.gitignore:108`) |
+| Lockfile committed | **no** — `package-lock.json` exists on disk but `.gitignore:108` ignores it |
 | `git status` | clean |
+| Last commit | `4411caf Fix reader navigation, pagination and annotation persistence` |
 
-So the app compiles. The problems are **behavioural**: data that silently reverts, controls that do nothing,
-and features whose types/APIs exist but whose UI was never built.
+So the app compiles. The problems are **behavioural**: data that silently reverts, controls that
+do nothing, and features whose types/APIs exist but whose UI was never built.
+
+### Status after the audit
+
+| Status | Items |
+|---|---|
+| ✅ Done | **B1.1**, **B1.2**, **B2.1** — fixed in `4411caf`; small residues noted per item |
+| 🟡 Partial | **B2.2** — paragraph-aware pages ship; zoom, re-pagination and key/swipe input do not |
+| ⬜ Open | everything else |
+
+### New findings from this audit (not in the first pass)
+
+1. **`WriterPage.saveChapter` has `try/finally` with no `catch`.** A failed write still sets
+   `saving` back to false and the toolbar reads "Saved". Same class of lie as B0.2, different
+   place — fix both together.
+2. **`apiClient.post` answers any unknown path with `refreshToken`** (`api.ts`, the final
+   `return authApi.refreshToken(...)`). A typo in a path silently signs the caller in as
+   `currentUser()` instead of failing. This is part of B0.5.
+3. **Annotations have two homes.** `readerStore` (`localStorage` key `crail-reader`) owns
+   bookmarks/highlights/notes, and `progress.bookmarks/notes/highlights` still exist and are
+   merged by `progressApi.update`. B1.1 stopped the wipe, but the two lists can now drift.
+   Pick one owner in B0.1.
+4. **Home page still advertises AI** ("write with AI assistance") while `aiApi` is simulated and
+   its tags are thrown away (B2.6). Either label the simulation or change the copy.
+5. **`demoStories` has no `draft` story**, so the draft-leak bug in B1.8 cannot be seen with seed
+   data alone — it shows only on a story created through the writer. Add a draft to the seed when
+   fixing B1.8 so the check is visible.
+6. **`chaptersApi.list` exposes unpublished chapters to everyone.** `StoryPage` filters them for
+   non-authors, but the API does not. Move the filter into the data layer (B1.8).
 
 ### Architecture you must respect while fixing this
 
@@ -28,63 +62,72 @@ Everything is local. There is no server, no database, no auth provider.
 
 - `apps/web/src/lib/mockData.ts` — seeded users/stories/chapters/comments.
 - `apps/web/src/lib/api.ts` — the whole "backend". Reads/writes one `localStorage` blob:
-  `crail_frontend_state_v2` (api.ts:35), faking 160 ms latency.
-- `apps/web/src/store/authStore.ts` — zustand + `persist`, **`sessionStorage`** (authStore.ts:87).
-- `apps/web/src/store/readerStore.ts` — zustand, **not persisted**.
+  `crail_frontend_state_v2` (`STATE_KEY`), faking 160 ms latency.
+- `apps/web/src/store/authStore.ts` — zustand + `persist`, **`sessionStorage`**, key `crail-auth`.
+- `apps/web/src/store/readerStore.ts` — zustand + `persist`, **`localStorage`**, key `crail-reader`
+  (annotations and reader settings only).
 - Two writers, two storages, no shared model → that is the root cause of most Phase 1 bugs.
 
-**Rule for this build:** fix the local-first data layer first. Do not add a backend to patch around it
-(see Decision D1 if you want to revisit that later).
+**Rule for this build:** fix the local-first data layer first. Do not add a backend to patch around
+it (see Decision D1 if you want to revisit that later).
 
 ---
 
 ## 1. Phase 0 — Foundations (do first, everything depends on it)
 
-### B0.1 — One storage layer, one source of truth · L
-**Problem:** identity is duplicated. `api.ts` guesses the current user by parsing zustand's persisted blob
-(`sessionStorage.getItem('crail-auth')`, api.ts:55-57) *and* keeps a separate user list in `localStorage`.
-Two stores drift apart on every profile edit.
-**Do:** create `src/lib/storage.ts` owning `read/write/migrate`; make `authStore` the only place that writes
-the user record; `api.ts` takes the user id from a single accessor; namespace per-user data
-(`progress`, `likes`, `bookmarks`) by user id.
-**Done when:** signing out and back in shows the same profile/data, and no module reads `crail-auth` directly
-except the auth store.
+### B0.1 — One storage layer, one source of truth · L ⬜
+**Problem:** identity is duplicated. `currentUser()` in `api.ts` parses zustand's persisted blob
+(`sessionStorage.getItem('crail-auth')`) *and* keeps a separate user list in `localStorage`.
+Two stores drift apart on every profile edit. Annotations are also stored twice (see finding 3).
+**Do:** create `src/lib/storage.ts` owning `read/write/migrate`; make `authStore` the only place
+that writes the user record; `api.ts` takes the user id from a single accessor; namespace per-user
+data (`progress`, `likes`, `bookmarks`) by user id; give annotations one owner.
+**Done when:** signing out and back in shows the same profile/data, and no module reads `crail-auth`
+directly except the auth store.
 
-### B0.2 — Harden writes · S
-**Problem:** `writeState` (api.ts:47) is a bare `localStorage.setItem`. When quota is exceeded (long chapters
-in a small browser quota) it throws inside a save that is wrapped in `try/finally` with no `catch`, so the
-author is told "Auto-saved" (WriterPage toolbar) while nothing was written.
-**Do:** wrap writes, return a result, surface a real "couldn't save — storage full" toast, keep an in-memory
-fallback, and add a `crail_frontend_state` version field + migration function.
+### B0.2 — Harden writes · S ⬜
+**Problem:** `writeState` is a bare `localStorage.setItem`. When quota is exceeded (long chapters
+in a small browser quota) it throws inside a save that ends in `try/finally` with no `catch`, so the
+author is told "Auto-saved" (WriterPage toolbar and status line) while nothing was written.
+**Do:** wrap writes, return a result, surface a real "couldn't save — storage full" toast, keep an
+in-memory fallback, and add a `crail_frontend_state` version field + migration function.
 **Done when:** forcing a quota error shows an error toast and no false "Saved" state.
 
-### B0.3 — Real autosave · M
-**Problem:** `const saveChapter = debounce(...)` is created **inside the component body** (WriterPage.tsx:277),
-so every render makes a fresh debouncer with a fresh timer. Debouncing therefore never works, timers stack,
-and closing the tab within 1.5 s loses the last edits. ExplorePage has the same bug (ExplorePage.tsx:54),
-where it fires one URL update per keystroke.
+### B0.3 — Real autosave · M ⬜
+**Problem:** `const saveChapter = debounce(...)` is created **inside the component body**
+(`WriterPage`), so every render makes a fresh debouncer with a fresh timer. Debouncing therefore
+never works, timers stack, and closing the tab within 1.5 s loses the last edits. `ExplorePage` has
+the same bug (`const handleSearch = debounce(...)` in the body), where it fires one URL update per
+keystroke. The toolbar also shows the literal text "Auto-saved" whenever a save is not running —
+including before the first save.
 **Do:** one `useAutosave` hook — stable debounced callback via ref, flush on unmount / route change /
 `beforeunload`, save status derived from real promise state, and dirty-chapter tracking in the store.
-**Done when:** typing then immediately navigating away never loses text; "Saving…" only resolves to "Saved"
-after the write succeeded.
+**Done when:** typing then immediately navigating away never loses text; "Saving…" only resolves to
+"Saved" after the write succeeded.
 
-### B0.4 — Seed data consistency · S
-**Problem:** seeded chapters claim `wordCount: 4200 + index * 130` (mockData.ts:98) but the chapter body is a
-few hundred words. Stories advertise `chapterCount: 4` and `wordCount: 18400` while the reader computes
-1 page. Every stat on the site is therefore wrong.
+### B0.4 — Seed data consistency · S ⬜
+**Problem:** seeded chapters claim `wordCount: 4200 + index * 130` in `mockData.ts` but the chapter
+body is a few hundred words. Stories advertise `chapterCount: 4` and `wordCount: 18400` while the
+reader computes 1–2 pages from the body. Every stat on the site is therefore wrong.
 **Do:** derive `wordCount`/`chapterCount`/`pageCount` from content at seed time, and make all display
 helpers read the derived values.
 **Done when:** story "18.4K words / 4 chapters" matches what the reader actually shows.
 
-### B0.5 — Remove dead scaffolding · S
+### B0.5 — Remove dead scaffolding · S ⬜
+Still present on this checkout:
 - `apps/web/.env.example` advertises `VITE_API_URL` — no network code exists.
-- `apps/web/Dockerfile` runs `yarn install --frozen-lockfile` with **no yarn.lock** → image build fails.
-- `packages/shared` (`@crail/shared`) is imported by nothing.
-- `normalizeStory/normalizeUser/normalizeChapter` exist three times (utils.ts and again locally in StoryPage.tsx).
+- `apps/web/Dockerfile` copies `yarn.lock*` and runs `yarn install --frozen-lockfile` with **no
+  yarn.lock** → image build fails.
+- `packages/shared` (`@crail/shared`) is imported by nothing (checked: only its own `package.json`).
+- `normalizeStory/normalizeUser/normalizeChapter` exist in `lib/utils.ts` and again locally in
+  `StoryPage.tsx`.
 - `apiClient.defaults.headers.common['Authorization']` is set for a server that does not exist.
+- `apiClient.post` returns a refresh response for **any** unhandled path (see finding 2).
+- `package-lock.json` is generated but git-ignored, so installs are not reproducible.
 
-**Do:** delete what is unused, keep one normalizer (or none after B0.1), fix or delete the Dockerfile,
-commit a lockfile. Nothing here should ship as decoration.
+**Do:** delete what is unused, keep one normalizer (or none after B0.1), fix or delete the
+Dockerfile, remove the lockfile ignore and commit it, make unknown API paths throw.
+**Done when:** `git ls-files package-lock.json` prints the file and nothing imports a dead module.
 
 ---
 
@@ -92,203 +135,244 @@ commit a lockfile. Nothing here should ship as decoration.
 
 These lose user work or show false information. Fix all of them before any Phase 3/4 work.
 
-### B1.1 — Reading progress wipes bookmarks, notes and highlights · M
-`api.ts:322` rebuilds the progress object with `bookmarks: [], notes: [], highlights: []` on **every** save,
-and `ReaderPage` saves every 2 seconds. So the annotation arrays are erased continuously.
-**Do:** merge, never overwrite: `{...prev, ...data, bookmarks: data.bookmarks ?? prev.bookmarks ?? []}` (same
-for notes/highlights), then move per-chapter progress into its own record.
-**Done when:** a bookmark survives 10 s of reading, a reload, and the next chapter.
+### B1.1 — Reading progress wipes bookmarks, notes and highlights · M ✅ DONE
+**Was:** `progressApi.update` rebuilt the progress object with `bookmarks: [], notes: [], highlights: []`
+on **every** save, and `ReaderPage` saves every 2 seconds.
+**Now:** `progressApi.update` merges — `data.bookmarks ?? existing?.bookmarks ?? []` (same for notes
+and highlights). A bookmark survives the 2 s save, a reload, and the next chapter.
+**Residue:** annotations are still duplicated with `readerStore` (finding 3), and progress is still
+keyed by `storyId` only (B1.10), so two accounts in one browser still share a progress record.
 
-### B1.2 — Reader bookmarks are memory-only · M
-`addBookmark` writes to `readerStore`, which has no `persist` (readerStore.ts:74). `ReaderPage.tsx:76` also
-creates the id `${chapterId}-${currentPage}`, so duplicates pile up, `removeBookmark` has no UI, and the
-dog-ear/bookmark toast claims success for state that disappears on refresh.
-**Do:** persist reader annotations through the storage layer (B0.1), toggle bookmark on/off, and show a
-bookmarks list per chapter.
+### B1.2 — Reader bookmarks are memory-only · M ✅ DONE
+**Was:** `readerStore` had no `persist`, so bookmarks died on refresh; `addBookmark` piled up
+duplicates and there was no way to remove one.
+**Now:** `readerStore` persists to `localStorage` (`crail-reader`), bookmarks are stored per
+chapter/page, re-adding the same page replaces the record, and `ReaderPage.handleBookmarkPage`
+toggles off when the page is already bookmarked (dog-ear and fill state follow).
+**Residue:** no bookmarks list per chapter, and `addHighlight`/`addNote` still append without
+de-duplication (B4.1 will need this).
 
-### B1.3 — Profile edits revert on reload · M
-`usersApi.updateProfile` (api.ts:369) returns a merged user and **never writes state**. Settings and Profile
-both trust it. The avatar path is worse: `URL.createObjectURL(file)` (ProfilePage.tsx:100) is a blob URL,
-never stored, dead after reload, and the avatar field is ignored by the API entirely.
-**Do:** persist display name/bio/avatar to the user record (data URL or IndexedDB for images), validate size,
-and update `state.users` so `/profile/:username` shows the change.
+### B1.3 — Profile edits revert on reload · M ⬜
+`usersApi.updateProfile` returns a merged user and **never writes state**. Settings and Profile
+both trust it, so the name/bio you save live only in the auth store until reload. The avatar path is
+worse: `URL.createObjectURL(file)` in `ProfilePage.handleAvatarChange` is a blob URL, never stored,
+dead after reload, and the avatar field is ignored by the API entirely.
+**Do:** persist display name/bio/avatar to the user record (data URL or IndexedDB for images),
+validate size, and update `state.users` so `/profile/:username` shows the change.
 **Done when:** change name + photo → hard refresh → still there.
 
-### B1.4 — Library "Reading" tab shows every story · S
-`LibraryPage.tsx:31` sends `type: 'reading'`, but `listStories` only implements `bookmarked`, `liked`,
-`history` (api.ts:95-97). Unknown type falls through → all stories returned. "Continue reading" is a lie.
-**Do:** implement `reading`/`in-progress` (progress exists and `progress < 1`), add `completed`, and make
-unknown types fall back to an empty list instead of everything.
+### B1.4 — Library "Reading" tab shows every story · S ⬜
+`LibraryPage` sends `type: 'reading'`, but `listStories` only implements `bookmarked`, `liked` and
+`history`. Unknown type falls through → all stories returned. "Continue reading" is a lie.
+**Do:** implement `reading`/`in-progress` (progress exists and `progress < 1`), add `completed`, and
+make unknown types fall back to an empty list instead of everything.
 
-### B1.5 — Likes and bookmarks can't be undone and start wrong · M
-`StoryPage.tsx:85-86` initialises `liked`/`bookmarked` to `false` without reading state, so after reload the
-story looks un-liked while the count includes you. `storiesApi.like/bookmark` only ever add.
-**Do:** hydrate both from state on load, add unlike/unbookmark (decrement, clamp at 0), and derive counts
-from the state arrays rather than mutating counters ad hoc.
+### B1.5 — Likes and bookmarks can't be undone and start wrong · M ⬜
+`StoryPage` initialises `liked`/`bookmarked` to `false` without reading state, so after reload the
+story looks un-liked while the count includes you. `storiesApi.like/bookmark` only ever add; there is
+no unlike/unbookmark, and the button's optimistic state flips back on the next mount.
+**Do:** hydrate both from the state arrays on load, add unlike/unbookmark (decrement, clamp at 0),
+and derive counts from the state arrays rather than mutating counters ad hoc.
 
-### B1.6 — Sign-in accepts anything · L
-`authApi.login` looks up a user by username/email and, on miss, **logs you in anyway** as `currentUser()`,
-with any password (api.ts:143-147). Nothing stores or checks a password. `register` allows duplicate emails.
-Sessions live in `sessionStorage`, so a new tab is signed out, and `refreshToken` exists but is never called.
+### B1.6 — Sign-in accepts anything · L ⬜
+`authApi.login` looks up a user by username/email and, on miss, **logs you in anyway** as
+`currentUser()`, with any password. Nothing stores or checks a password. `register` replaces a user
+with the same **username** but allows duplicate emails. Sessions live in `sessionStorage`, so a new
+tab is signed out, and `refreshToken` exists in the store but nothing calls it.
 **Do:** store a salted hash (PBKDF2 via `crypto.subtle`) or — cleaner — declare explicit demo mode
-(Decision D4) and remove the password field; reject unknown credentials; validate duplicate email/username;
-persist to `localStorage` with an expiry, and hydrate auth once at boot.
+(Decision D4) and remove the password field; reject unknown credentials; validate duplicate
+email/username; persist to `localStorage` with an expiry, and hydrate auth once at boot.
 **Done when:** wrong password fails visibly, duplicate email is rejected, and a new tab stays signed in.
 
-### B1.7 — Reader renders author text as HTML · M 🔴 security
-`ReaderPage.tsx:277` uses `dangerouslySetInnerHTML` with the chapter body. A writer typing `<img onerror=…>`
-executes in every reader's browser; `<` and `&` also corrupt prose.
-**Do:** build paragraphs as React nodes (`content.split(/\n{2,}/).map(...)`), escape by construction, and keep
-bionic emphasis as `<strong>` elements, not string concatenation.
+### B1.7 — Reader renders author text as HTML · M 🔴 security ⬜
+`ReaderPage` builds the chapter body into a string and passes it to `dangerouslySetInnerHTML`. A
+writer typing `<img onerror=…>` executes in every reader's browser; `<` and `&` also corrupt prose.
+Bionic mode makes it worse by string-concatenating `<strong>` tags.
+**Do:** build paragraphs as React nodes from `splitParagraphs(content)`, escape by construction, and
+keep bionic emphasis as `<strong>` elements, not string concatenation.
+**Done when:** a chapter containing `<img src=x onerror=alert(1)>` renders as text.
 
-### B1.8 — Public profile leaks drafts and fakes 404s · M
-`usersApi.stories` returns **all** stories by the author, including `draft`. And `usersApi.profile` falls back
-to `currentUser()` for unknown usernames, so `/profile/nobody` renders *your* profile as if it existed.
-**Do:** filter non-published stories for non-authors; return `null`/404 for unknown users and show a proper
-"user not found" state.
+### B1.8 — Public profile leaks drafts and fakes 404s · M ⬜
+`usersApi.stories` returns **all** stories by the author, including `draft`, and `usersApi.profile`
+falls back to `currentUser()` for unknown usernames, so `/profile/nobody` renders *your* profile as
+if it existed. `chaptersApi.list` also returns unpublished chapters to everyone (finding 6).
+**Do:** filter non-published stories for non-authors, filter unpublished chapters in the data layer,
+return `null`/404 for unknown users and show a proper "user not found" state. Add a draft story to
+the seed so the check is real.
 **Done when:** a draft never appears on a reader's view of your profile, and a bad username is a 404 page.
 
-### B1.9 — View counts never move · S
-Opening a chapter does not touch `viewCount`, so trending order is frozen seed data.
+### B1.9 — View counts never move · S ⬜
+Opening a chapter does not touch `viewCount` (no increment exists anywhere in `api.ts`), so trending
+order is frozen seed data.
 **Do:** increment once per story/chapter per reader per session, then let `trending` sort on it.
 
-### B1.10 — Progress is shared between accounts · S
-`progress` is keyed by `storyId` only and overwrites `userId` on each save; likes/bookmarks are single global
-arrays. Two accounts in one browser contaminate each other.
+### B1.10 — Progress is shared between accounts · S ⬜
+`progress` is keyed by `storyId` only and overwrites `userId` on each save; likes/bookmarks are single
+global arrays. Two accounts in one browser contaminate each other.
 **Do:** key everything by `userId` (falls out of B0.1).
 
 ---
 
 ## 3. Phase 2 — P1: unfinished core flows
 
-### B2.1 — Chapter navigation is dead code · M
-`previousChapter` / `nextChapter` are declared (types/index.ts:88-89) and rendered (ReaderPage.tsx:325, 372)
-but **never assigned anywhere** — `chaptersApi.get` returns the bare chapter. The Prev/Next chapter buttons
-can never appear.
-**Do:** compute neighbours from the published chapter list in `chaptersApi.get`, and add an end-of-chapter
-card ("Next chapter" / "Back to story" / "Finished").
-**Done when:** reading chapter 1 of a 4-chapter story offers "Next chapter" and it works.
+### B2.1 — Chapter navigation is dead code · M ✅ DONE
+**Was:** `previousChapter` / `nextChapter` were declared on `Chapter` and rendered by `ReaderPage`
+but **never assigned**, so the Prev/Next chapter buttons could not appear.
+**Now:** `chaptersApi.get` resolves neighbours from the story's published chapters (falling back to
+all chapters for unpublished ones) and returns `previousChapter`/`nextChapter`; the reader's
+Prev ch / Next ch buttons work and follow publication order.
+**Residue:** no end-of-chapter card ("Next chapter" / "Back to story" / "Finished"). Add it here.
 
-### B2.2 — Reader pagination and zoom are fake · L
-`estimatePages` / `getPageContent` (utils.ts) slice the raw string every 2800 chars, so pages begin and end
-mid-word and mid-paragraph, the count disagrees with the seeded word count, and page 1 additionally renders
-the chapter heading on top of that slice. Zoom is `transform: scale()` on the scrolling column
-(ReaderPage.tsx:225) → clipping, blank space, broken text selection, sticky bars unaffected.
-**Do:** paragraph-aware pagination (measure with a hidden mirror element or paginate by paragraph/character
-budget at the current font size), re-paginate on font/size/zoom change preserving the reading position,
-apply zoom as real `font-size`/measure changes, and add keyboard (←/→) + swipe navigation.
+### B2.2 — Reader pagination and zoom are fake · L 🟡 PARTIAL
+**Was:** `estimatePages` / `getPageContent` sliced the raw string every 2800 chars, so pages began
+and ended mid-word, and page 1 additionally rendered the heading on top of that slice.
+**Now:** `splitParagraphs` + `paginateParagraphs` group whole paragraphs into pages of about 2800
+characters; `getPageContent` joins complete paragraphs, and the chapter heading renders as a separate
+block above page 1, not inside the slice.
+**Still open:**
+- Pages are a fixed character budget. Changing font size or zoom does **not** re-paginate, so a page
+  can overflow or leave half the screen blank.
+- Zoom is still `transform: scale()` on the scrolling column → clipping, blank space, broken text
+  selection, sticky bars unaffected.
+- No keyboard (←/→) or swipe navigation.
+**Do:** paginate by paragraph against the current font size/measure (hidden mirror element or
+measure-after-render), re-paginate on font/size/zoom change preserving the reading position, apply
+zoom as real `font-size`/measure changes, and add keyboard + swipe navigation.
+**Done when:** a page never cuts a paragraph, a font-size change repaginates in place, and ←/→ moves pages.
 
-### B2.3 — Comments: API and types exist, no UI · L
-`commentsApi` (list/create/like/delete) and `Comment` are complete and used **nowhere**. `StoryPage` displays
-`commentCount` from the seed.
-**Do:** thread on StoryPage (story-level) and at the end of each chapter: list, post, like, delete own,
-one-level replies, empty state, optimistic updates. Keep `commentCount` in sync.
+### B2.3 — Comments: API and types exist, no UI · L ⬜
+`commentsApi` (list/create/like/delete) and `Comment` are complete and used **nowhere** (checked).
+`StoryPage` displays `commentCount` from the seed. `commentsApi.like` and `.delete` are stubs that
+return `{ ok: true }`.
+**Do:** thread on StoryPage (story-level) and at the end of each chapter: list, post, like, delete
+own, one-level replies, empty state, optimistic updates, and real like/delete in the API. Keep
+`commentCount` in sync.
 
-### B2.4 — Publishing is one-way and unvalidated · L
-`publishChapter` (WriterPage.tsx:343) publishes empty chapters, offers no unpublish, no delete chapter, no
+### B2.4 — Publishing is one-way and unvalidated · L ⬜
+`WriterPage.publishChapter` publishes empty chapters, offers no unpublish, no delete chapter, no
 reorder/renumber, no scheduling (`chaptersApi.schedule` is a stub), no version history
-(`chaptersApi.versions` returns `[]`, `restoreVersion` is a no-op). Story `status` never leaves `draft`.
+(`chaptersApi.versions` returns `[]`, `restoreVersion` is a no-op). Story `status` never leaves
+`draft`.
 **Do:** publish guard (min words / non-empty title), unpublish, delete with confirm, drag-reorder +
-renumber, scheduled publish honoured by the reader, and version snapshots on publish (that also powers
-"restore").
+renumber, scheduled publish honoured by the reader, and version snapshots on publish (that also
+powers "restore"). Move story status to `ongoing` on first publish.
+**Done when:** an empty chapter cannot be published and a published chapter can be unpublished.
 
-### B2.5 — Story metadata is write-once · M
-`storiesApi.update` exists and is never called. There is no way to change title, description, genre, tags,
-cover, content rating, language, or status after the creation modal.
-**Do:** a Story Settings panel in the writer (title, description, genre multi-select from `GENRES`, tags,
-cover upload/paste, rating, status, complete toggle) writing through `storiesApi.update`.
+### B2.5 — Story metadata is write-once · M ⬜
+`storiesApi.update` exists and is never called (checked). It also only writes title and description.
+There is no way to change genre, tags, cover, content rating, language, or status after the creation
+modal.
+**Do:** a Story Settings panel in the writer (title, description, genre multi-select from `GENRES`,
+tags, cover upload/paste, rating, status, complete toggle) writing through `storiesApi.update`, with
+the API extended to accept the new fields.
 
-### B2.6 — The "AI" surface is a toast · L (Decision D2)
-`generateAiTags` shows the tags in a toast and **discards them** — they are never saved to the story.
-`analyze`, `grammarCheck`, `previouslySummary`, `generateCover`, `tts` have no UI at all.
-**Do:** pick a direction (D2) and finish it: an Assist drawer that saves generated tags to the story, writes
-"previously on" summaries into `authorNote`, and either implements or deletes the remaining stubs. Never ship
-a sparkle button that only toasts.
+### B2.6 — The "AI" surface is a toast · L (Decision D2) ⬜
+`WriterPage.generateAiTags` shows the tags in a toast and **discards them** — they are never saved to
+the story. `analyze`, `grammarCheck`, `previouslySummary`, `generateCover`, `tts` have no UI at all,
+and the home page still advertises "write with AI assistance".
+**Do:** pick a direction (D2) and finish it: an Assist drawer that saves generated tags to the story,
+writes "previously on" summaries into `authorNote`, and either implements or deletes the remaining
+stubs. Label simulated output as simulated, and fix the home-page copy. Never ship a sparkle button
+that only toasts.
 
-### B2.7 — Sprint timer measures the wrong number · S
-WriterPage.tsx:299 sets `sprintWords` to the chapter's **total** word count, the goal is hardcoded 500, and
-nothing persists across navigation.
+### B2.7 — Sprint timer measures the wrong number · S ⬜
+`WriterPage` sets `sprintWords` to the chapter's **total** word count, the goal is hardcoded
+(`useState(500)` with no setter), and nothing persists across navigation.
 **Do:** record the baseline word count when the sprint starts, count the delta, add pause/resume and a
 selectable goal, persist the active sprint.
 
-### B2.8 — Sort options are no-ops · M
-`ExplorePage` offers `featured`, `popular`, `completed`; `listStories` only understands `newest`, `updated`,
-`likes`, and everything else silently falls back to trending (api.ts:83, 100-103). Home links to
-`/explore?sort=featured`. The Explore search box also re-creates its debounce every render (ExplorePage.tsx:54).
-**Do:** implement every advertised sort (featured = curated flag, popular = likes+views, completed = status
-filter), fix the debounce with a ref, and never advertise an option that isn't wired.
+### B2.8 — Sort options are no-ops · M ⬜
+`ExplorePage` offers `trending`, `featured`, `newest`, `popular`, `completed`; `listStories` only
+understands `newest`, `updated`, `likes`, and everything else silently falls back to trending. Home
+links to `/explore?sort=featured`. The Explore search box also re-creates its debounce every render.
+**Do:** implement every advertised sort (featured = curated flag, popular = likes+views, completed =
+status filter), fix the debounce with a ref, and never advertise an option that isn't wired.
 
-### B2.9 — Library needs real actions · M
-No "continue reading" CTA with position, no remove-from-library, no sort, no filtering, `history` type unused,
-and the tab ↔ `searchParams` sync effect (LibraryPage) can fight the user's clicks.
-**Do:** resume buttons with "% read", remove bookmark/like, sort by recently read / added, and single-source
-the tab state from the URL.
+### B2.9 — Library needs real actions · M ⬜
+No "continue reading" CTA with position, no remove-from-library, no sort, no filtering, `history` type
+unused, and the tab ↔ `searchParams` sync effect in `LibraryPage` can fight the user's clicks.
+**Do:** resume buttons with "% read", remove bookmark/like, sort by recently read / added, and
+single-source the tab state from the URL.
 
-### B2.10 — Auth UX dead ends · S
-`LoginPage` always navigates to `/` and `ProtectedRoute` (App.tsx:18-20) drops the intended destination, so
-"Write" → sign in → home instead of the writer. `/login` doesn't redirect already-authenticated users.
-**Do:** `?next=` redirect through protected routes, redirect-back after login/register, and bounce signed-in
-users away from `/login` and `/register`.
+### B2.10 — Auth UX dead ends · S ⬜
+`LoginPage` always navigates to `/` after `login()`, and `ProtectedRoute` in `App.tsx` redirects to
+`/login` and drops the intended destination, so "Write" → sign in → home instead of the writer.
+`/login` doesn't redirect already-authenticated users.
+**Do:** `?next=` redirect through protected routes, redirect-back after login/register, and bounce
+signed-in users away from `/login` and `/register`.
 
-### B2.11 — Settings is a mockup · M
-Every one of these is inert: **Change photo** (SettingsPage.tsx:132), all three **Save preferences** buttons
-(191, 215, 284), theme selection (239, with "Dark mode coming soon"), **Delete account** (319). Reading
-preferences never reach `readerStore`, so changing them changes nothing.
-**Do:** either persist each control to a settings slice and honour it, or remove the section. No enabled
-button may do nothing. Reading defaults must seed the reader.
+### B2.11 — Settings is a mockup · M ⬜
+Every one of these is inert: **Change photo** (no handler), all three **Save preferences** buttons
+(notifications, privacy, reading), theme selection (static buttons plus "Dark mode coming soon"), and
+**Delete account** (no handler). Reading preferences never reach `readerStore`, so changing them
+changes nothing.
+**Do:** either persist each control to a settings slice and honour it, or remove the section. No
+enabled button may do nothing. Reading defaults must seed the reader.
 
-### B2.12 — Follow is cosmetic · M
-`usersApi.follow` returns `{following:true}` and never changes counts or state; the button resets on reload.
-**Do:** persist following/follower ids, update both counts, hydrate button state, and add followers/following
-lists on the profile.
+### B2.12 — Follow is cosmetic · M ⬜
+`usersApi.follow` returns `{following:true}` and never changes counts or state; the button resets on
+reload.
+**Do:** persist following/follower ids, update both counts, hydrate button state, and add
+followers/following lists on the profile.
 
-### B2.13 — Home says "Continue where you left off" and shows nothing · S
-The signed-in hero prints that line with no content under it, and "Featured" is just a likes sort, identical
-to trending in practice.
-**Do:** a real continue-reading shelf (cover, chapter, % read, resume), and a featured flag in the data model.
+### B2.13 — Home says "Continue where you left off" and shows nothing · S ⬜
+The signed-in hero prints that line with no content under it, and "Featured" is just a likes sort,
+identical to trending in practice.
+**Do:** a real continue-reading shelf (cover, chapter, % read, resume), and a featured flag in the
+data model.
 
 ---
 
 ## 4. Phase 3 — P2: quality gates
 
-- **B3.1 Tests — none exist.** Add Vitest + Testing Library for `api.ts` (like/unlike, bookmark toggling,
-  progress merge, pagination), and Playwright for 6 smoke flows: browse → read → bookmark → reload; register →
-  write → publish → read own chapter; library tabs; search; settings save; 404s. Exit criteria for Phase 1/2.
-- **B3.2 Accessibility.** Icon-only buttons have no accessible name (SiteHeader toggle, ReaderPage zoom/
-  bookmark/focus/settings, StoryPage share/like/bookmark). Custom modals in WriterPage lack `role="dialog"`,
-  focus trap and initial focus. Add a skip link, visible focus rings, and keyboard support in the reader.
-- **B3.3 Service worker + localStorage.** `vite-plugin-pwa` (`autoUpdate`) plus a versioned local blob can
-  serve stale UI against new data shapes. Define the upgrade path (SW update prompt + state migration from B0.2).
-- **B3.4 Build/deploy truth.** Commit a lockfile, drop the yarn-based Dockerfile or convert it to npm, delete
-  `.env.example`, and keep `vercel.json`/`nginx.conf` (both fine) as the static-hosting contract.
-- **B3.5 Error and empty states.** `catch {}` is everywhere (ReaderPage.tsx:50, LibraryPage, ProfilePage,
-  HomePage) so failures look like empty content. Add a global error boundary, per-page error states, and
-  retry; ban empty catch blocks.
+- **B3.1 Tests — none exist (re-checked).** Add Vitest + Testing Library for `api.ts` (like/unlike,
+  bookmark toggling, progress merge, pagination), and Playwright for 6 smoke flows: browse → read →
+  bookmark → reload; register → write → publish → read own chapter; library tabs; search; settings
+  save; 404s. Exit criteria for Phase 1/2.
+- **B3.2 Accessibility.** Icon-only buttons have no accessible name (SiteHeader toggle, ReaderPage
+  zoom/bookmark/focus/settings, StoryPage share/like/bookmark). Custom modals in WriterPage lack
+  `role="dialog"`, focus trap and initial focus. Add a skip link, visible focus rings, and keyboard
+  support in the reader.
+- **B3.3 Service worker + localStorage.** `vite-plugin-pwa` is configured with `autoUpdate`, and the
+  state blob is `crail_frontend_state_v2` with no version field, so a new UI can meet old data.
+  Define the upgrade path (SW update prompt + state migration from B0.2).
+- **B3.4 Build/deploy truth.** Commit the lockfile (it exists on disk and is ignored), drop the
+  yarn-based Dockerfile or convert it to npm, delete `.env.example`, and keep `vercel.json` /
+  `nginx.conf` (both correct) as the static-hosting contract.
+- **B3.5 Error and empty states.** `catch {}` is everywhere (ReaderPage load, LibraryPage,
+  ProfilePage, HomePage, WriterPage) so failures look like empty content. Add a global error boundary,
+  per-page error states, and retry; ban empty catch blocks.
 - **B3.6 Type hygiene.** Remove the snake_case fallbacks (`as any` in StoryCard, StoryRow, SearchModal,
-  StoryPage) once the data layer is single-source; they hide real shape bugs.
+  StoryPage, WriterPage) once the data layer is single-source; they hide real shape bugs. WriterPage
+  also writes `content` and `word_count` onto a `ChapterListItem` through `as any` when it syncs the
+  sidebar — drop those fields or move them into the type.
 
 ---
 
 ## 5. Phase 4 — New features (only after Phase 1 + 2 are green)
 
-Types, stores and API stubs for most of these already exist — finish them instead of inventing new models.
+Types, stores and API stubs for most of these already exist — finish them instead of inventing new
+models.
 
-1. **B4.1 Highlights & margin notes** — `Highlight`/`ReaderNote` types + store actions + progress fields are
-   already there; needs text-selection UI, colour picker, notes panel, and an export.
-2. **B4.2 Narration (TTS) & ambient audio** — `aiApi.tts` is a stub returning a text blob; `settings.ambientAudio`
-   is unused. Wire the Web Speech API (works offline, no backend, no key) with play/pause/rate and per-page
-   highlighting.
-3. **B4.3 Story bible** — `Character`/`Location` types are declared on `Story` with empty arrays. Add per-story
-   CRUD, roles, relationships, and mention highlighting in the editor.
-4. **B4.4 Author analytics** — `StoryAnalytics` + `storiesApi.analytics` (fake numbers) with no screen. Compute
-   real local metrics: reads per chapter, completion %, drop-off by chapter/page, daily trend sparklines.
-5. **B4.5 Export / import** — JSON + Markdown export of drafts and library, and an import that restores. This is
-   the only real protection against a user clearing `localStorage`.
-6. **B4.6 Reading goals & streaks** — daily target, streak counter, "continue reading" shelf (pairs with B2.13).
-7. **B4.7 Collections / series** — reading lists, series grouping, and tag/genre browse pages (genres currently
-   only filter on Explore).
-8. **B4.8 Search improvements** — author/genre/tag facets, sorted results, recent-search management, and
-   keyboard navigation in the modal.
+1. **B4.1 Highlights & margin notes** — `Highlight`/`ReaderNote` types + store actions + progress
+   fields are already there; needs text-selection UI, colour picker, notes panel, and an export.
+   De-duplicate ids first (B1.2 residue).
+2. **B4.2 Narration (TTS) & ambient audio** — `aiApi.tts` is a stub returning a text blob;
+   `settings.ambientAudio` is unused. Wire the Web Speech API (works offline, no backend, no key)
+   with play/pause/rate and per-page highlighting.
+3. **B4.3 Story bible** — `Character`/`Location` types are declared on `Story` with empty arrays. Add
+   per-story CRUD, roles, relationships, and mention highlighting in the editor.
+4. **B4.4 Author analytics** — `StoryAnalytics` + `storiesApi.analytics` (fake numbers) with no
+   screen. Compute real local metrics: reads per chapter, completion %, drop-off by chapter/page,
+   daily trend sparklines.
+5. **B4.5 Export / import** — JSON + Markdown export of drafts and library, and an import that
+   restores. This is the only real protection against a user clearing `localStorage`.
+6. **B4.6 Reading goals & streaks** — daily target, streak counter, "continue reading" shelf (pairs
+   with B2.13).
+7. **B4.7 Collections / series** — reading lists, series grouping, and tag/genre browse pages (genres
+   currently only filter on Explore).
+8. **B4.8 Search improvements** — author/genre/tag facets, sorted results, recent-search management,
+   and keyboard navigation in the modal.
 
 ---
 
@@ -297,7 +381,7 @@ Types, stores and API stubs for most of these already exist — finish them inst
 | ID | Decision | Recommendation |
 |----|----------|----------------|
 | **D1** | Local-first forever, or eventually a real backend? | Finish as local-first (Phases 1-2). A backend rewrites the whole data layer — decide before B0.1, not after. |
-| **D2** | "AI" features: simulated or real? | Real requires a server + API key, which breaks the frontend-only constraint. Simulate honestly (label it), or cut the stubs. |
+| **D2** | "AI" features: simulated or real? | Real requires a server + API key, which breaks the frontend-only constraint. Simulate honestly (label it), or cut the stubs. Home-page copy must match the choice. |
 | **D3** | Dark mode: ship or remove the Appearance tab? | Remove the tab until it is built. A "coming soon" panel with live-looking buttons is a bug report. |
 | **D4** | Password handling with no server | Either PBKDF2-hashed local credentials, or an explicit "Demo mode — no password" flow. Do not keep accepting any password behind a password field. |
 
@@ -305,11 +389,14 @@ Types, stores and API stubs for most of these already exist — finish them inst
 
 ## 7. Suggested sequence
 
+Revised after the audit: B1.1, B1.2 and B2.1 are done, so sprint 1 is smaller and sprint 2 absorbs
+the rest of B2.2.
+
 | Sprint | Contents | Exit criteria |
 |--------|----------|---------------|
-| **1 — Stop the bleeding** | B0.1, B0.2, B0.3, B1.1-B1.5, B1.7 | No data loss on reload; no HTML injection; library/bookmark/like state honest |
-| **2 — Finish identity & reading** | B1.6, B1.8-B1.10, B0.4, B0.5, B2.1, B2.2, B2.10 | Sign-in is real, chapters chain, pagination is paragraph-aware |
-| **3 — Finish writing** | B2.4-B2.8, B2.13 | Publish/unpublish/delete/schedule, story settings, working sorts |
+| **1 — Stop the bleeding** | B0.2, B0.3, B1.3, B1.4, B1.5, B1.7 | No data loss on reload; no HTML injection; library/bookmark/like state honest |
+| **2 — Finish identity & reading** | B1.6, B1.8, B1.9, B1.10, B0.1, B0.4, B0.5, B2.2 (remainder), B2.10 | Sign-in is real, per-user data is isolated, zoom is real, pagination repaginates |
+| **3 — Finish writing** | B2.1 (end card), B2.4-B2.8, B2.13 | Publish/unpublish/delete/schedule, story settings, working sorts |
 | **4 — Finish the surface** | B2.3, B2.9, B2.11, B2.12, B3.1-B3.6 | Comments live, zero inert controls, tests green, a11y pass |
 | **5 — Grow** | B4.1-B4.8, one at a time, each behind a green test suite | Each feature ships with tests and no regressions |
 
@@ -329,8 +416,8 @@ Types, stores and API stubs for most of these already exist — finish them inst
 
 ## 9. Assumptions made while writing this
 
-- The frontend-only architecture is intentional (it is the current commit's whole point), so every fix stays
-  local-first and adds no server or dependency beyond dev tooling.
-- "Finished" means the advertised product works end to end offline: browse, read, write, publish, sign in,
-  manage settings — not that every stub becomes a real AI service.
+- The frontend-only architecture is intentional (it is the current commit's whole point), so every fix
+  stays local-first and adds no server or dependency beyond dev tooling.
+- "Finished" means the advertised product works end to end offline: browse, read, write, publish, sign
+  in, manage settings — not that every stub becomes a real AI service.
 - Feature work in Phase 4 is additive; nothing there is needed to call the current scope complete.
