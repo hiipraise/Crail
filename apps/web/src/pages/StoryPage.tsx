@@ -23,57 +23,6 @@ import type { Story, ChapterListItem } from "@/types";
 import { useAuthStore } from "@/store/authStore";
 import { useUIStore } from "@/store/uiStore";
 
-/** Normalize a raw chapter doc from API (snake_case → camelCase) */
-function normalizeChapter(raw: Record<string, any>): ChapterListItem {
-  return {
-    _id: raw._id,
-    number: raw.number,
-    title: raw.title ?? "",
-    wordCount: raw.wordCount ?? raw.word_count ?? 0,
-    isPublished: raw.isPublished ?? raw.is_published ?? false,
-    publishedAt: raw.publishedAt ?? raw.published_at,
-    scheduledAt: raw.scheduledAt ?? raw.scheduled_at,
-  };
-}
-
-/** Normalize a raw story doc from API */
-function normalizeStory(raw: Record<string, any>): Story {
-  return {
-    ...raw,
-    coverImage: raw.coverImage ?? raw.cover_image,
-    viewCount: raw.viewCount ?? raw.view_count ?? 0,
-    likeCount: raw.likeCount ?? raw.like_count ?? 0,
-    commentCount: raw.commentCount ?? raw.comment_count ?? 0,
-    bookmarkCount: raw.bookmarkCount ?? raw.bookmark_count ?? 0,
-    chapterCount: raw.chapterCount ?? raw.chapter_count ?? 0,
-    wordCount: raw.wordCount ?? raw.word_count ?? 0,
-    contentRating: raw.contentRating ?? raw.content_rating ?? "everyone",
-    isPublished: raw.isPublished ?? raw.is_published ?? false,
-    aiTags: raw.aiTags ?? raw.ai_tags ?? [],
-    genre: raw.genre ?? [],
-    tags: raw.tags ?? [],
-    author: raw.author
-      ? {
-          ...raw.author,
-          displayName:
-            raw.author.displayName ??
-            raw.author.display_name ??
-            raw.author.username ??
-            "",
-        }
-      : {
-          _id: "",
-          username: "",
-          displayName: "Unknown",
-          email: "",
-          followersCount: 0,
-          followingCount: 0,
-          storiesCount: 0,
-          joinedAt: "",
-        },
-  } as unknown as Story;
-}
-
 export default function StoryPage() {
   const { storyId } = useParams<{ storyId: string }>();
   const navigate = useNavigate();
@@ -82,6 +31,7 @@ export default function StoryPage() {
   const [story, setStory] = useState<Story | null>(null);
   const [chapters, setChapters] = useState<ChapterListItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [missing, setMissing] = useState(false);
   const [liked, setLiked] = useState(false);
   const [bookmarked, setBookmarked] = useState(false);
 
@@ -89,20 +39,27 @@ export default function StoryPage() {
     const load = async () => {
       if (!storyId) return;
       setLoading(true);
+      setMissing(false);
       try {
         // 1. Fetch story by slug
         const storyRes = await storiesApi.bySlug(storyId);
-        const fetched = normalizeStory(storyRes.data);
+        const fetched = storyRes.data;
         setStory(fetched);
 
-        // 2. Fetch chapters using the real _id (never the slug)
-        const chapRes = await chaptersApi.list(fetched._id);
-        const rawItems: Record<string, any>[] =
-          chapRes.data.items ?? chapRes.data ?? [];
-        setChapters(rawItems.map(normalizeChapter));
+        // 2. Chapters by real _id, plus this reader's like/bookmark state.
+        const [chapRes, marks] = await Promise.all([
+          chaptersApi.list(fetched._id),
+          storiesApi.interactions(fetched._id),
+        ]);
+        setChapters(chapRes.data.items ?? []);
+        setLiked(marks.data.liked);
+        setBookmarked(marks.data.bookmarked);
+
+        // 3. One view per story per session.
+        void storiesApi.view(fetched._id).catch(() => {});
       } catch (err) {
         console.error("StoryPage load error:", err);
-        navigate("/explore", { replace: true });
+        setMissing(true);
       } finally {
         setLoading(false);
       }
@@ -115,11 +72,17 @@ export default function StoryPage() {
       navigate("/login");
       return;
     }
-    setLiked(!liked);
+    if (!story) return;
     try {
-      await storiesApi.like(story!._id);
-    } catch {
-      setLiked(liked);
+      const { data } = await storiesApi.toggleLike(story._id);
+      setLiked(data.liked);
+      setStory((prev) => (prev ? { ...prev, likeCount: data.likeCount } : prev));
+    } catch (err) {
+      addToast({
+        title: "Could not update like",
+        description: err instanceof Error ? err.message : undefined,
+        variant: "error",
+      });
     }
   };
 
@@ -128,20 +91,28 @@ export default function StoryPage() {
       navigate("/login");
       return;
     }
-    setBookmarked(!bookmarked);
-    addToast({
-      title: bookmarked ? "Removed from library" : "Added to library",
-      variant: "success",
-    });
+    if (!story) return;
     try {
-      await storiesApi.bookmark(story!._id);
-    } catch {
-      setBookmarked(bookmarked);
+      const { data } = await storiesApi.toggleBookmark(story._id);
+      setBookmarked(data.bookmarked);
+      setStory((prev) =>
+        prev ? { ...prev, bookmarkCount: data.bookmarkCount } : prev
+      );
+      addToast({
+        title: data.bookmarked ? "Added to library" : "Removed from library",
+        variant: "success",
+      });
+    } catch (err) {
+      addToast({
+        title: "Could not update library",
+        description: err instanceof Error ? err.message : undefined,
+        variant: "error",
+      });
     }
   };
 
   if (loading) return <StoryPageSkeleton />;
-  if (!story) return null;
+  if (missing || !story) return <StoryNotFound />;
 
   const isAuthor = user && story.author && user._id === story.author._id;
   // Author sees all chapters; readers only see published ones
@@ -393,6 +364,20 @@ export default function StoryPage() {
           </p>
         </div>
       )}
+    </div>
+  );
+}
+
+function StoryNotFound() {
+  return (
+    <div className="px-4 py-20 text-center">
+      <h1 className="font-serif text-2xl font-bold mb-2">Story not found</h1>
+      <p className="text-sm text-cloudy-500 mb-6">
+        This story does not exist, or the link is broken.
+      </p>
+      <Link to="/explore">
+        <Button>Browse stories</Button>
+      </Link>
     </div>
   );
 }

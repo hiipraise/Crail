@@ -14,6 +14,17 @@ import { useAuthStore } from '@/store/authStore'
 import { useUIStore } from '@/store/uiStore'
 import type { User, StoryListItem } from '@/types'
 
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result ?? ''))
+    reader.onerror = () => reject(new Error('Could not read that file.'))
+    reader.readAsDataURL(file)
+  })
+}
+
 export default function ProfilePage() {
   const { username } = useParams<{ username: string }>()
   const navigate = useNavigate()
@@ -23,6 +34,7 @@ export default function ProfilePage() {
   const [profile, setProfile] = useState<User | null>(null)
   const [stories, setStories] = useState<StoryListItem[]>([])
   const [loading, setLoading] = useState(true)
+  const [notFound, setNotFound] = useState(false)
   const [following, setFollowing] = useState(false)
   const [isEditing, setIsEditing] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -36,6 +48,7 @@ export default function ProfilePage() {
     if (!targetUsername) return
     const load = async () => {
       setLoading(true)
+      setNotFound(false)
       try {
         const [profRes, storRes] = await Promise.all([
           usersApi.profile(targetUsername),
@@ -48,7 +61,8 @@ export default function ProfilePage() {
         })
         setStories(storRes.data.items ?? [])
       } catch {
-        /* silent */
+        setProfile(null)
+        setNotFound(true)
       } finally {
         setLoading(false)
       }
@@ -69,19 +83,18 @@ export default function ProfilePage() {
       const form = new FormData()
       form.append('displayName', profileForm.displayName.trim())
       form.append('bio', profileForm.bio.trim())
-      await usersApi.updateProfile(form)
+      const { data } = await usersApi.updateProfile(form)
 
-      const updates = {
-        displayName: profileForm.displayName.trim() || profile.displayName,
-        bio: profileForm.bio.trim()
-      }
-
-      setProfile((prev) => prev ? { ...prev, ...updates } : prev)
-      updateUser(updates)
+      setProfile(data)
+      updateUser(data)
       setIsEditing(false)
       addToast({ title: 'Profile updated', variant: 'success' })
-    } catch {
-      addToast({ title: 'Failed to update profile', variant: 'error' })
+    } catch (err) {
+      addToast({
+        title: 'Failed to update profile',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'error'
+      })
     } finally {
       setSaving(false)
     }
@@ -91,22 +104,51 @@ export default function ProfilePage() {
     const file = event.target.files?.[0]
     if (!file || !profile) return
 
+    if (file.size > MAX_AVATAR_BYTES) {
+      addToast({
+        title: 'Photo is too large',
+        description: 'Choose an image smaller than 2 MB.',
+        variant: 'error'
+      })
+      event.target.value = ''
+      return
+    }
+
     setUploadingAvatar(true)
     try {
+      // Store the picture itself as a data URL so it survives a reload.
+      const dataUrl = await readFileAsDataUrl(file)
       const form = new FormData()
-      form.append('avatar', file)
-      await usersApi.updateProfile(form)
+      form.append('avatar', dataUrl)
+      const { data } = await usersApi.updateProfile(form)
 
-      const nextAvatar = URL.createObjectURL(file)
-      setProfile((prev) => prev ? { ...prev, avatar: nextAvatar } : prev)
-      updateUser({ avatar: nextAvatar })
+      setProfile(data)
+      updateUser(data)
       addToast({ title: 'Profile photo updated', variant: 'success' })
-    } catch {
-      addToast({ title: 'Failed to update profile photo', variant: 'error' })
+    } catch (err) {
+      addToast({
+        title: 'Failed to update profile photo',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'error'
+      })
     } finally {
       setUploadingAvatar(false)
       event.target.value = ''
     }
+  }
+
+  if (notFound && !loading) {
+    return (
+      <div className="px-4 py-20 text-center">
+        <h1 className="font-serif text-2xl font-bold mb-2">User not found</h1>
+        <p className="text-sm text-cloudy-500 mb-6">
+          No Crail author uses the name @{targetUsername}.
+        </p>
+        <Link to="/explore">
+          <Button>Browse stories</Button>
+        </Link>
+      </div>
+    )
   }
 
   if (loading || !profile) {

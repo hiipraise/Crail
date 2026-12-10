@@ -1,5 +1,5 @@
 // src/pages/ExplorePage.tsx
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useState, useCallback, useRef } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { Search, SlidersHorizontal, X } from 'lucide-react'
@@ -9,7 +9,6 @@ import { Badge } from '@/components/ui/badge'
 import StoryCard from '@/components/discovery/StoryCard'
 import StoryCardSkeleton from '@/components/discovery/StoryCardSkeleton'
 import { storiesApi } from '@/lib/api'
-import { debounce } from '@/lib/utils'
 import type { StoryListItem } from '@/types'
 
 const GENRES = ['Fantasy', 'Sci-Fi', 'Romance', 'Horror', 'Mystery', 'Thriller', 'Historical', 'Contemporary', 'Adventure', 'Drama']
@@ -28,10 +27,17 @@ export default function ExplorePage() {
   const [page, setPage] = useState(1)
   const [hasMore, setHasMore] = useState(false)
   const [showFilters, setShowFilters] = useState(false)
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const sort = searchParams.get('sort') ?? 'trending'
   const genre = searchParams.get('genre') ?? ''
   const query = searchParams.get('q') ?? ''
+  const [searchInput, setSearchInput] = useState(query)
+
+  useEffect(() => { setSearchInput(query) }, [query])
+  useEffect(() => () => {
+    if (searchTimer.current) clearTimeout(searchTimer.current)
+  }, [])
 
   const load = useCallback(async (reset = false) => {
     setLoading(true)
@@ -51,9 +57,19 @@ export default function ExplorePage() {
 
   useEffect(() => { load(true) }, [sort, genre, query])
 
-  const handleSearch = debounce((value: string) => {
-    setSearchParams((p) => { p.set('q', value); return p })
-  }, 400)
+  // One timer for the life of the screen: a new render must not restart it.
+  const handleSearch = (value: string) => {
+    setSearchInput(value)
+    if (searchTimer.current) clearTimeout(searchTimer.current)
+    searchTimer.current = setTimeout(() => {
+      setSearchParams((p) => {
+        const next = new URLSearchParams(p)
+        if (value) next.set('q', value)
+        else next.delete('q')
+        return next
+      }, { replace: true })
+    }, 400)
+  }
 
   return (
     <div className="pb-24 md:pb-8">
@@ -64,13 +80,13 @@ export default function ExplorePage() {
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-cloudy-400" />
             <Input
               placeholder="Search stories, authors, tags…"
-              defaultValue={query}
+              value={searchInput}
               onChange={(e) => handleSearch(e.target.value)}
               className="pl-9"
             />
             {query && (
               <button
-                onClick={() => setSearchParams((p) => { p.delete('q'); return p })}
+                onClick={() => { setSearchInput(''); setSearchParams((p) => { p.delete('q'); return p }) }}
                 className="absolute right-3 top-1/2 -translate-y-1/2 text-cloudy-400"
               >
                 <X className="h-4 w-4" />

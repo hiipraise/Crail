@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { AnimatePresence } from 'framer-motion'
 import { useAuthStore } from '@/store/authStore'
@@ -53,5 +54,10 @@ function AnimatedRoutes() {
 }
 
 export default function App() {
+  const checkSession = useAuthStore((state) => state.checkSession)
+
+  // Hydrate auth once at boot and drop sessions that have expired.
+  useEffect(() => { checkSession() }, [checkSession])
+
   return <AnimatedRoutes />
 }

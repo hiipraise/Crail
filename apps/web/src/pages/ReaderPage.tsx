@@ -12,8 +12,28 @@ import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { chaptersApi, progressApi } from '@/lib/api'
 import { useReaderStore } from '@/store/readerStore'
-import { applyBionicReading, estimatePages, getPageContent } from '@/lib/utils'
+import { estimatePages, getPageContent, splitParagraphs } from '@/lib/utils'
 import type { Chapter } from '@/types'
+
+/** Builds text as React nodes, so chapter prose can never execute as HTML. */
+function BionicText({ text }: { text: string }) {
+  const tokens = text.split(/(\s+)/)
+  return (
+    <>
+      {tokens.map((token, index) => {
+        if (!token) return null
+        if (/^\s+$/.test(token)) return token
+        const half = Math.ceil(token.length / 2)
+        return (
+          <span key={index}>
+            <strong className="font-semibold">{token.slice(0, half)}</strong>
+            {token.slice(half)}
+          </span>
+        )
+      })}
+    </>
+  )
+}
 
 export default function ReaderPage() {
   const { storyId, chapterId } = useParams<{ storyId: string; chapterId: string }>()
@@ -57,19 +77,50 @@ export default function ReaderPage() {
     load()
   }, [storyId, chapterId])
 
+  // Latest reading position, readable from timers and unload handlers.
+  const positionRef = useRef({
+    storyId,
+    chapterId,
+    chapterNumber: 0,
+    page: 1,
+    total: 0
+  })
+  positionRef.current = {
+    storyId,
+    chapterId,
+    chapterNumber: chapter?.number ?? 0,
+    page: currentPage,
+    total: totalPages
+  }
+
+  // The write itself is synchronous, so it also lands during page unload.
+  const persistProgress = useCallback(() => {
+    const position = positionRef.current
+    if (!position.storyId || !position.chapterId || position.total < 1) return
+    void progressApi.update(position.storyId, {
+      chapterId: position.chapterId,
+      chapterNumber: position.chapterNumber,
+      pageNumber: position.page,
+      progress: position.page / position.total
+    }).catch(() => { /* next page turn tries again */ })
+  }, [])
+
   // Save progress on page change
   useEffect(() => {
-    if (!storyId || !chapterId || !chapter || totalPages < 1) return
-    const timeout = setTimeout(() => {
-      progressApi.update(storyId, {
-        chapterId,
-        chapterNumber: chapter.number,
-        pageNumber: currentPage,
-        progress: currentPage / totalPages
-      }).catch(() => {})
-    }, 2000)
+    if (!storyId || !chapterId || totalPages < 1) return
+    const timeout = setTimeout(persistProgress, 2000)
     return () => clearTimeout(timeout)
-  }, [currentPage, totalPages, chapter, storyId, chapterId])
+  }, [currentPage, totalPages, chapterId, storyId, persistProgress])
+
+  useEffect(() => {
+    const handleUnload = () => persistProgress()
+    window.addEventListener('beforeunload', handleUnload)
+    return () => {
+      window.removeEventListener('beforeunload', handleUnload)
+      // Leaving the chapter mid-page still records where you stopped.
+      persistProgress()
+    }
+  }, [persistProgress])
 
   const handleBookmarkPage = useCallback(() => {
     if (!chapterId) return
@@ -95,9 +146,7 @@ export default function ReaderPage() {
   const pageContent = chapter
     ? getPageContent(chapter.content, currentPage)
     : ''
-
-  // displayContent is the raw text; bionic rendering is applied inline in the HTML render below
-  const displayContent = pageContent
+  const paragraphs = splitParagraphs(pageContent)
 
   const isBookmarked = bookmarks.some(
     (b) => b.chapterId === chapterId && b.pageNumber === currentPage
@@ -228,10 +277,7 @@ export default function ReaderPage() {
       </AnimatePresence>
 
       {/* Paper area */}
-      <div
-        className="flex-1 flex flex-col items-center py-6 px-4 overflow-auto"
-        style={{ transform: `scale(${settings.zoom})`, transformOrigin: 'top center' }}
-      >
+      <div className="flex-1 flex flex-col items-center py-6 px-4 overflow-auto">
         {loading ? (
           <div className="paper-page animate-pulse">
             <div className="space-y-3">
@@ -278,43 +324,18 @@ export default function ReaderPage() {
                 </div>
               )}
 
-              {/* Page content */}
+                            {/* Page content. Zoom changes the text size, not a CSS scale, so
+                  selection and sticky bars keep working. */}
               <div
                 className={`${fontClass} text-foreground leading-relaxed`}
-                style={{ fontSize: settings.fontSize, ...lineSpacingStyle }}
-                dangerouslySetInnerHTML={{
-                  __html: (() => {
-                    // Normalize: collapse 3+ newlines to 2, ensure single \n between text becomes \n\n
-                    const normalized = displayContent
-                      .replace(/\r\n/g, '\n')
-                      .replace(/\r/g, '\n')
-                      .replace(/\n{3,}/g, '\n\n')
-                      .replace(/([^\n])\n([^\n])/g, '$1\n\n$2')
-                      .trim()
-
-                    // Split into paragraphs on double newline
-                    const paragraphs = normalized
-                      .split(/\n\n+/)
-                      .map((p) => p.trim())
-                      .filter(Boolean)
-
-                    if (paragraphs.length === 0) return ''
-
-                    // Apply bionic reading per paragraph if enabled
-                    const rendered = paragraphs.map((p) => {
-                      const text = settings.isBionicMode
-                        ? p.replace(/\b(\w+)\b/g, (word) => {
-                            const half = Math.ceil(word.length / 2)
-                            return `<strong>${word.slice(0, half)}</strong>${word.slice(half)}`
-                          })
-                        : p
-                      return `<p class="mt-0 mb-4 last:mb-0">${text}</p>`
-                    })
-
-                    return rendered.join('')
-                  })()
-                }}
-              />
+                style={{ fontSize: settings.fontSize * settings.zoom, ...lineSpacingStyle }}
+              >
+                {paragraphs.map((paragraph, index) => (
+                  <p key={index} className="mt-0 mb-4 last:mb-0">
+                    {settings.isBionicMode ? <BionicText text={paragraph} /> : paragraph}
+                  </p>
+                ))}
+              </div>
 
               {/* Page number */}
               <div className="absolute bottom-6 left-0 right-0 flex justify-center">

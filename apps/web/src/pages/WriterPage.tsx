@@ -8,7 +8,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { storiesApi, chaptersApi, aiApi } from '@/lib/api'
-import { debounce } from '@/lib/utils'
+import { useAutosave } from '@/hooks/useAutosave'
 import { useUIStore } from '@/store/uiStore'
 import type { Story, ChapterListItem } from '@/types'
 
@@ -218,7 +218,6 @@ export default function WriterPage() {
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [wordCount, setWordCount] = useState(0)
-  const [saving, setSaving] = useState(false)
   const [aiLoading, setAiLoading] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
 
@@ -234,6 +233,33 @@ export default function WriterPage() {
   const [sprintWords, setSprintWords] = useState(0)
   const sprintRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+
+  // One debounced save for the whole screen. It flushes on unmount, so leaving
+  // the editor never loses the last keystrokes.
+  const autosave = useAutosave(async () => {
+    if (!storyId || !activeChapterId) return
+    const { data } = await chaptersApi.update(storyId, activeChapterId, { title, content, wordCount })
+    setChapters((prev) =>
+      prev.map((chapter) =>
+        chapter._id === activeChapterId
+          ? { ...chapter, title: data.title, wordCount: data.wordCount }
+          : chapter
+      )
+    )
+  })
+
+  const saveLabel =
+    autosave.status === 'saving' ? 'Saving…'
+      : autosave.status === 'error' ? "Couldn't save"
+        : autosave.status === 'pending' ? 'Unsaved changes'
+          : autosave.status === 'saved' ? 'Saved'
+            : 'Auto-saved'
+
+  useEffect(() => {
+    if (autosave.status === 'error' && autosave.error) {
+      addToast({ title: "Couldn't save", description: autosave.error, variant: 'error' })
+    }
+  }, [autosave.status, autosave.error, addToast])
 
   useEffect(() => {
     if (!storyId) return
@@ -262,6 +288,7 @@ export default function WriterPage() {
 
   const loadChapter = async (chapterId: string) => {
     if (!storyId) return
+    await autosave.flush()
     try {
       const { data } = await chaptersApi.get(storyId, chapterId)
       setActiveChapterId(data._id)
@@ -274,36 +301,19 @@ export default function WriterPage() {
     }
   }
 
-  const saveChapter = debounce(async () => {
-    if (!storyId || !activeChapterId) return
-    setSaving(true)
-    try {
-      await chaptersApi.update(storyId, activeChapterId, {
-        title,
-        content,
-        word_count: wordCount
-      })
-      // Keep sidebar in sync
-      setChapters((prev) =>
-        prev.map((c) => c._id === activeChapterId ? { ...c, title, content, word_count: wordCount } : c)
-      )
-    } finally {
-      setSaving(false)
-    }
-  }, 1500)
-
   const handleContentChange = (value: string) => {
     setContent(value)
     const wc = value.trim().split(/\s+/).filter(Boolean).length
     setWordCount(wc)
     if (sprintActive) setSprintWords(wc)
-    saveChapter()
+    autosave.schedule()
   }
 
   // Called when user confirms the new-chapter modal
   const createChapter = async (chapterTitle: string) => {
     if (!storyId) return
     setShowNewChapter(false)
+    await autosave.flush()
     try {
       const { data } = await chaptersApi.create(storyId, {
         number: chapters.length + 1,
@@ -342,6 +352,7 @@ export default function WriterPage() {
 
   const publishChapter = async () => {
     if (!storyId || !activeChapterId) return
+    await autosave.flush()
     try {
       await chaptersApi.publish(storyId, activeChapterId)
       addToast({ title: 'Chapter published!', variant: 'success' })
@@ -512,7 +523,7 @@ export default function WriterPage() {
         <div className="flex-1 min-w-0 text-center">
           {storyId && activeChapterId && (
             <span className="text-xs text-cloudy-400 truncate hidden sm:inline">
-              {saving ? 'Saving…' : 'Auto-saved'}
+              {saveLabel}
             </span>
           )}
         </div>
@@ -615,7 +626,7 @@ export default function WriterPage() {
                 <div className="flex items-center gap-2 mb-1">
                   <input
                     value={title}
-                    onChange={(e) => { setTitle(e.target.value); saveChapter() }}
+                    onChange={(e) => { setTitle(e.target.value); autosave.schedule() }}
                     placeholder="Chapter title…"
                     className="flex-1 text-xl font-serif font-semibold bg-transparent border-0 outline-none text-foreground placeholder:text-cloudy-300"
                   />
@@ -636,7 +647,9 @@ export default function WriterPage() {
                       Sprint: {sprintWords}/{sprintGoal}
                     </span>
                   )}
-                  <span className="ml-auto">{saving ? 'Saving…' : 'Saved'}</span>
+                  <span className={`ml-auto ${autosave.status === 'error' ? 'text-red-600' : ''}`}>
+                    {saveLabel}
+                  </span>
                 </div>
               </div>
 

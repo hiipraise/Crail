@@ -108,6 +108,11 @@ export default function LoginPage() {
             </Button>
           </form>
 
+          <p className="text-center text-xs text-cloudy-400 mt-4">
+            Demo accounts maravoss, elirose and niarivers set their password on
+            first sign-in. Everything stays in this browser.
+          </p>
+
           <p className="text-center text-sm text-cloudy-500 mt-6">
             Don't have an account?{' '}
             <Link to="/register" className="text-crail font-medium">Join Crail</Link>

@@ -1,0 +1,236 @@
+import type { Chapter, Comment, ReadingProgress, Story, User } from '@/types'
+import { demoChapters, demoComments, demoStories, demoUsers } from '@/lib/mockData'
+
+// ─── The one local data store ────────────────────────────────────────────────
+// Everything the app persists as content lives in one localStorage key with a
+// `version` field. Nothing else may read `crail-auth`; use the accessors below.
+
+export const STATE_KEY = 'crail_frontend_state'
+export const STATE_VERSION = 3
+export const GUEST_USER_ID = 'guest'
+const AUTH_KEY = 'crail-auth'
+const LEGACY_STATE_KEYS = ['crail_frontend_state_v2']
+
+export interface Credential {
+  userId: string
+  salt: string
+  hash: string
+}
+
+export interface ClientState {
+  version: number
+  users: User[]
+  stories: Story[]
+  chapters: Chapter[]
+  comments: Comment[]
+  /** userId -> storyId -> progress. Annotations live inside the record. */
+  progress: Record<string, Record<string, ReadingProgress>>
+  /** userId -> story ids */
+  liked: Record<string, string[]>
+  /** userId -> story ids */
+  bookmarked: Record<string, string[]>
+  /** userId -> salted password hash. Demo mode only, never sent anywhere. */
+  credentials: Record<string, Credential>
+}
+
+export type WriteResult =
+  | { ok: true }
+  | { ok: false; reason: 'quota' | 'unavailable'; message: string }
+
+const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
+
+let memoryState: ClientState | null = null
+let storageBroken = false
+
+function seedState(): ClientState {
+  return {
+    version: STATE_VERSION,
+    users: clone(demoUsers),
+    stories: clone(demoStories),
+    chapters: clone(demoChapters),
+    comments: clone(demoComments),
+    progress: {},
+    liked: {},
+    bookmarked: {},
+    credentials: {}
+  }
+}
+
+// ─── Session accessor ────────────────────────────────────────────────────────
+
+interface PersistedSession {
+  user?: User
+  expiresAt?: number
+}
+
+function readPersistedSession(): PersistedSession | null {
+  const stores: Storage[] = []
+  try { stores.push(window.localStorage) } catch { /* blocked */ }
+  try { stores.push(window.sessionStorage) } catch { /* blocked */ }
+
+  for (const store of stores) {
+    try {
+      const raw = store.getItem(AUTH_KEY)
+      if (!raw) continue
+      const parsed = JSON.parse(raw) as { state?: PersistedSession } & PersistedSession
+      const session = parsed.state ?? parsed
+      if (!session?.user?._id) continue
+      if (session.expiresAt && Date.now() > Number(session.expiresAt)) return null
+      return session
+    } catch {
+      continue
+    }
+  }
+  return null
+}
+
+/** Signed-in user id, or null. The only reader of the auth blob. */
+export function getSessionUserId(): string | null {
+  return readPersistedSession()?.user?._id ?? null
+}
+
+/** Id used to namespace likes, bookmarks and progress. Guests get their own. */
+export function activeUserId(): string {
+  return getSessionUserId() ?? GUEST_USER_ID
+}
+
+export function getSessionUser(): User | null {
+  const id = getSessionUserId()
+  if (!id) return null
+  return readState().users.find((user) => user._id === id) ?? null
+}
+
+// ─── Migration ───────────────────────────────────────────────────────────────
+
+function migrate(raw: unknown): ClientState {
+  const base = seedState()
+  if (!raw || typeof raw !== 'object') return base
+  const data = raw as Record<string, any>
+
+  if (data.version === STATE_VERSION) {
+    return {
+      ...base,
+      ...data,
+      progress: data.progress ?? {},
+      liked: data.liked ?? {},
+      bookmarked: data.bookmarked ?? {},
+      credentials: data.credentials ?? {}
+    }
+  }
+
+  // v2 stored one global progress map keyed by storyId, plus single global
+  // like/bookmark arrays, and let accounts overwrite each other. Attribute all
+  // of it to whoever is signed in now (or to the guest scope).
+  const owner = getSessionUserId() ?? GUEST_USER_ID
+  const state: ClientState = {
+    ...base,
+    users: Array.isArray(data.users) ? data.users : base.users,
+    stories: Array.isArray(data.stories) ? data.stories : base.stories,
+    chapters: Array.isArray(data.chapters) ? data.chapters : base.chapters,
+    comments: Array.isArray(data.comments) ? data.comments : base.comments,
+    progress: {},
+    liked: {},
+    bookmarked: {},
+    credentials: {}
+  }
+
+  const legacyProgress = data.progress as Record<string, ReadingProgress> | undefined
+  if (legacyProgress && typeof legacyProgress === 'object') {
+    const owned: Record<string, ReadingProgress> = {}
+    for (const [key, value] of Object.entries(legacyProgress)) {
+      if (!value || typeof value !== 'object') continue
+      const record = value as ReadingProgress
+      const storyId = typeof record.storyId === 'string' ? record.storyId : key
+      owned[storyId] = {
+        ...record,
+        userId: owner,
+        storyId,
+        bookmarks: record.bookmarks ?? [],
+        notes: record.notes ?? [],
+        highlights: record.highlights ?? []
+      }
+    }
+    if (Object.keys(owned).length > 0) state.progress[owner] = owned
+  }
+
+  if (Array.isArray(data.likedStoryIds) && data.likedStoryIds.length > 0) {
+    state.liked[owner] = [...data.likedStoryIds]
+  }
+  if (Array.isArray(data.bookmarkedStoryIds) && data.bookmarkedStoryIds.length > 0) {
+    state.bookmarked[owner] = [...data.bookmarkedStoryIds]
+  }
+
+  return state
+}
+
+// ─── Read / write ────────────────────────────────────────────────────────────
+
+export function readState(): ClientState {
+  if (storageBroken && memoryState) return clone(memoryState)
+
+  try {
+    for (const legacyKey of LEGACY_STATE_KEYS) {
+      const legacyRaw = localStorage.getItem(legacyKey)
+      if (legacyRaw && !localStorage.getItem(STATE_KEY)) {
+        const migrated = migrate(JSON.parse(legacyRaw))
+        localStorage.setItem(STATE_KEY, JSON.stringify(migrated))
+        localStorage.removeItem(legacyKey)
+        memoryState = migrated
+        return clone(migrated)
+      }
+    }
+
+    const raw = localStorage.getItem(STATE_KEY)
+    if (!raw) {
+      const seeded = seedState()
+      localStorage.setItem(STATE_KEY, JSON.stringify(seeded))
+      memoryState = seeded
+      return clone(seeded)
+    }
+
+    const state = migrate(JSON.parse(raw))
+    memoryState = state
+    return clone(state)
+  } catch {
+    // Corrupt JSON or blocked storage: keep going on the in-memory copy.
+    storageBroken = true
+    memoryState = memoryState ?? seedState()
+    return clone(memoryState)
+  }
+}
+
+/**
+ * Writes the whole state. On failure the change is kept in memory so the
+ * session keeps working, and the caller gets a result it must report.
+ */
+export function writeState(state: ClientState): WriteResult {
+  state.version = STATE_VERSION
+  memoryState = clone(state)
+  try {
+    localStorage.setItem(STATE_KEY, JSON.stringify(state))
+    storageBroken = false
+    return { ok: true }
+  } catch (error) {
+    storageBroken = true
+    const quota = error instanceof DOMException && (
+      error.name === 'QuotaExceededError' ||
+      error.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      error.code === 22
+    )
+    return {
+      ok: false,
+      reason: quota ? 'quota' : 'unavailable',
+      message: quota
+        ? 'Browser storage is full. Your latest change is kept in this tab only and is lost on reload.'
+        : 'Browser storage is unavailable. Your latest change is kept in this tab only.'
+    }
+  }
+}
+
+export function saveUserRecord(user: User): WriteResult {
+  const state = readState()
+  const index = state.users.findIndex((existing) => existing._id === user._id)
+  if (index >= 0) state.users[index] = { ...state.users[index], ...user }
+  else state.users = [user, ...state.users]
+  return writeState(state)
+}

@@ -105,7 +105,6 @@ coverage/
 .yarn/build-state.yml
 .yarn/install-state.gz
 .pnpm-store/
-package-lock.json
 
 # ─── Docker ──────────────────────────────────────────────────────────────────
 .dockerignore

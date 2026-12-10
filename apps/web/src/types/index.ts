@@ -46,6 +46,8 @@ export interface Story {
   chapterCount: number
   wordCount: number
   isComplete: boolean
+  /** Curated pick shown on Home and in the "featured" sort. */
+  featured?: boolean
   createdAt: string
   updatedAt: string
   lastChapterAt?: string
@@ -68,6 +70,7 @@ export interface StoryListItem {
   chapterCount: number
   wordCount: number
   updatedAt: string
+  featured?: boolean
 }
 
 // ─── Chapter ─────────────────────────────────────────────────────────────────

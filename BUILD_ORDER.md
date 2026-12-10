@@ -4,6 +4,22 @@ Working build order for finishing **Crail** (frontend-only story studio).
 Everything below was found by reading the code in this repo, not from guesswork.
 Work top-down: each phase assumes the previous one is done.
 
+## Progress log
+
+Done and checked in the browser:
+
+- **Phase 0, all of it** — `lib/storage.ts` is the one versioned store with migration from `crail_frontend_state_v2`, hardened writes (quota error is reported, in-memory fallback keeps the tab working), one session accessor, per-user `progress`/`liked`/`bookmarked`; `hooks/useAutosave.ts` (stable debounce, flush on unmount and `beforeunload`) used by the writer and the explore search; seed counts derived from chapter text (192-word chapters, 3 live chapters of 4); `.env.example`, `packages/shared` and the fake `Authorization` header removed; Dockerfile moved to npm + committed lockfile.
+- **B1.1, B1.2, B2.1** — were already in from commit `4411caf`.
+- **B1.3** — profile name/bio/avatar persist (avatar stored as a data URL, 2 MB limit), story and comment author copies update.
+- **B1.4** — `reading` (progress exists, `< 1`), `completed` (`>= 1`), unknown `type` returns an empty list; library `bookmarks` tab mapped to the `bookmarked` filter.
+- **B1.5** — like/bookmark hydrate from state and toggle off with counts clamped at 0.
+- **B1.6 (local credentials)** — PBKDF2-SHA256 salted hash, unknown identifier and wrong password rejected, duplicate username/email rejected, session in `localStorage` with a 30-day expiry and boot-time check. Seeded accounts claim a password on first sign-in.
+- **B1.7** — reader builds paragraphs as React nodes; `dangerouslySetInnerHTML` is gone. Zoom is a font-size change, not `transform: scale`.
+- **B1.8** — unknown username is a "User not found" state, drafts are hidden from other readers.
+- **B1.9** — one view per story per session, so trending moves.
+
+Next: B2.2 (paragraph-aware pagination already in; zoom re-pagination and keyboard/swipe left), B2.10 (auth `?next=`), then Sprint 3.
+
 ---
 
 ## 0. Baseline — what is actually true today

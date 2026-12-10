@@ -5,7 +5,6 @@ export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
 }
 
-// Guard against undefined/null and legacy snake_case fields
 export function formatNumber(n: number | undefined | null): string {
   if (n === undefined || n === null || isNaN(Number(n))) return '0'
   const num = Number(n)
@@ -50,13 +49,7 @@ export function slugify(text: string): string {
     .replace(/^-+|-+$/g, '')
 }
 
-export function applyBionicReading(text: string): string {
-  return text.replace(/\b(\w+)\b/g, (word) => {
-    const half = Math.ceil(word.length / 2)
-    return `<b>${word.slice(0, half)}</b>${word.slice(half)}`
-  })
-}
-
+/** Returns paragraphs as plain text. Rendering builds React nodes, never HTML. */
 export function splitParagraphs(content: string): string[] {
   return (content ?? '')
     .replace(/\r\n?/g, '\n')
@@ -121,58 +114,4 @@ export function getGenreColor(genre: string): string {
     Drama: '#C15F3C'
   }
   return colors[genre] ?? '#B1ADA1'
-}
-
-// ── Normalize snake_case API response to camelCase ────────────────────────
-// Historical imports may still use snake_case; this maps common fields locally.
-export function normalizeStory(raw: Record<string, any>) {
-  return {
-    ...raw,
-    _id:          raw._id          ?? raw.id,
-    coverImage:   raw.coverImage   ?? raw.cover_image,
-    viewCount:    raw.viewCount    ?? raw.view_count    ?? 0,
-    likeCount:    raw.likeCount    ?? raw.like_count    ?? 0,
-    commentCount: raw.commentCount ?? raw.comment_count ?? 0,
-    bookmarkCount:raw.bookmarkCount?? raw.bookmark_count?? 0,
-    chapterCount: raw.chapterCount ?? raw.chapter_count ?? 0,
-    wordCount:    raw.wordCount    ?? raw.word_count    ?? 0,
-    isComplete:   raw.isComplete   ?? raw.is_complete   ?? false,
-    isPublished:  raw.isPublished  ?? raw.is_published  ?? false,
-    contentRating:raw.contentRating?? raw.content_rating?? 'everyone',
-    createdAt:    raw.createdAt    ?? raw.created_at,
-    updatedAt:    raw.updatedAt    ?? raw.updated_at,
-    lastChapterAt:raw.lastChapterAt?? raw.last_chapter_at,
-    aiTags:       raw.aiTags       ?? raw.ai_tags       ?? [],
-    author: raw.author ? normalizeUser(raw.author) : undefined,
-  }
-}
-
-export function normalizeUser(raw: Record<string, any>) {
-  return {
-    ...raw,
-    _id:          raw._id          ?? raw.id,
-    displayName:  raw.displayName  ?? raw.display_name  ?? raw.username ?? '',
-    avatar:       raw.avatar,
-    followersCount: raw.followersCount ?? raw.followers_count ?? 0,
-    followingCount: raw.followingCount ?? raw.following_count ?? 0,
-    storiesCount:   raw.storiesCount   ?? raw.stories_count   ?? 0,
-    joinedAt:     raw.joinedAt     ?? raw.joined_at,
-  }
-}
-
-export function normalizeChapter(raw: Record<string, any>) {
-  return {
-    ...raw,
-    _id:          raw._id          ?? raw.id,
-    storyId:      raw.storyId      ?? raw.story_id,
-    wordCount:    raw.wordCount    ?? raw.word_count    ?? 0,
-    isPublished:  raw.isPublished  ?? raw.is_published  ?? false,
-    authorNote:   raw.authorNote   ?? raw.author_note,
-    scheduledAt:  raw.scheduledAt  ?? raw.scheduled_at,
-    publishedAt:  raw.publishedAt  ?? raw.published_at,
-    createdAt:    raw.createdAt    ?? raw.created_at,
-    updatedAt:    raw.updatedAt    ?? raw.updated_at,
-    previousChapter: raw.previousChapter ?? raw.previous_chapter,
-    nextChapter:  raw.nextChapter  ?? raw.next_chapter,
-  }
 }
