@@ -1,10 +1,9 @@
-import { useEffect, useState, useRef, useCallback } from 'react'
-import { useParams, Link } from 'react-router-dom'
+import { useEffect, useState, useRef, useCallback, useMemo } from 'react'
+import { useParams, Link, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   ChevronLeft, ChevronRight, Settings2, Bookmark,
-  ZoomIn, ZoomOut, AlignJustify, AlignLeft,
-  Volume2, VolumeX, Maximize2, Minimize2, ArrowLeft
+  ZoomIn, ZoomOut, Maximize2, Minimize2, ArrowLeft
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Slider } from '@/components/ui/slider'
@@ -12,7 +11,9 @@ import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
 import { chaptersApi, progressApi } from '@/lib/api'
 import { useReaderStore } from '@/store/readerStore'
-import { estimatePages, getPageContent, splitParagraphs } from '@/lib/utils'
+import {
+  charsPerPage, pageForIndex, pageStartIndexes, paginateParagraphs, splitParagraphs
+} from '@/lib/utils'
 import type { Chapter } from '@/types'
 
 /** Builds text as React nodes, so chapter prose can never execute as HTML. */
@@ -37,8 +38,10 @@ function BionicText({ text }: { text: string }) {
 
 export default function ReaderPage() {
   const { storyId, chapterId } = useParams<{ storyId: string; chapterId: string }>()
+  const navigate = useNavigate()
   const [chapter, setChapter] = useState<Chapter | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [showSettings, setShowSettings] = useState(false)
   const [showBookmarkToast, setShowBookmarkToast] = useState(false)
   const pageRef = useRef<HTMLDivElement>(null)
@@ -50,32 +53,80 @@ export default function ReaderPage() {
     addBookmark, removeBookmark, bookmarks
   } = useReaderStore()
 
+  // The paragraph the reader is on. Text re-flow (font size, zoom, spacing)
+  // moves to the page that still holds this paragraph.
+  const anchorParagraph = useRef(0)
+  const restorePosition = useRef<{ chapterId: string; page: number } | null>(null)
+  const chapterMeasured = useRef(false)
+  const [restoreTick, setRestoreTick] = useState(0)
+
   useEffect(() => {
+    let cancelled = false
     const load = async () => {
       if (!storyId || !chapterId) return
       setLoading(true)
+      setLoadError(null)
+      chapterMeasured.current = false
       try {
         const { data } = await chaptersApi.get(storyId, chapterId)
+        if (cancelled) return
+        anchorParagraph.current = 0
         setChapter(data)
-        setStoreChapter(chapterId)
-        const pages = estimatePages(data.content)
-        setTotalPages(pages)
+        setStoreChapter(data._id)
 
-        // Restore reading progress
+        // Saved progress restores the page once the pages are measured.
         try {
           const prog = await progressApi.get(storyId)
-          if (prog.data?.chapterId === chapterId && prog.data?.pageNumber) {
-            setPage(Math.min(Math.max(1, prog.data.pageNumber), pages))
+          if (!cancelled && prog.data?.chapterId === data._id && prog.data.pageNumber > 0) {
+            restorePosition.current = { chapterId: data._id, page: prog.data.pageNumber }
+            // Saved progress arrives after the chapter, so ask for one more run.
+            setRestoreTick((value) => value + 1)
           }
-        } catch { /* no saved progress */ }
-      } catch {
-        // handle error
+        } catch { /* no saved progress for this story yet */ }
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : 'This chapter could not be loaded.')
+        }
       } finally {
-        setLoading(false)
+        if (!cancelled) setLoading(false)
       }
     }
-    load()
-  }, [storyId, chapterId])
+    void load()
+    return () => { cancelled = true }
+  }, [storyId, chapterId, setStoreChapter])
+
+  const paragraphs = useMemo(() => splitParagraphs(chapter?.content ?? ''), [chapter?.content])
+
+  // The page budget follows the text size, so a page is a page at every zoom.
+  const charactersPerPage = charsPerPage(settings.fontSize, settings.zoom, settings.lineSpacing)
+  const pages = useMemo(
+    () => paginateParagraphs(paragraphs, charactersPerPage),
+    [paragraphs, charactersPerPage]
+  )
+
+  // Re-flow: keep the anchor paragraph on the page, so zoom never loses it.
+  useEffect(() => {
+    setTotalPages(pages.length)
+    const starts = pageStartIndexes(pages)
+    const saved = restorePosition.current
+    // Progress may only be written once these pages belong to a real chapter.
+    if (chapter) chapterMeasured.current = true
+    if (saved && saved.chapterId === chapterId) {
+      restorePosition.current = null
+      const page = Math.min(Math.max(1, saved.page), pages.length)
+      anchorParagraph.current = starts[page - 1] ?? 0
+      setPage(page)
+      return
+    }
+    setPage(Math.min(pages.length, pageForIndex(pages, anchorParagraph.current)))
+  }, [pages, chapter, chapterId, restoreTick, setPage, setTotalPages])
+
+  // Page turns move the anchor to that page's first paragraph.
+  const goToPage = useCallback((page: number) => {
+    const target = Math.min(Math.max(1, page), pages.length)
+    anchorParagraph.current = pageStartIndexes(pages)[target - 1] ?? 0
+    setPage(target)
+  }, [pages, setPage])
 
   // Latest reading position, readable from timers and unload handlers.
   const positionRef = useRef({
@@ -97,10 +148,12 @@ export default function ReaderPage() {
   const persistProgress = useCallback(() => {
     const position = positionRef.current
     if (!position.storyId || !position.chapterId || position.total < 1) return
+    if (!chapterMeasured.current) return
     void progressApi.update(position.storyId, {
       chapterId: position.chapterId,
       chapterNumber: position.chapterNumber,
       pageNumber: position.page,
+      chapterPages: position.total,
       progress: position.page / position.total
     }).catch(() => { /* next page turn tries again */ })
   }, [])
@@ -121,6 +174,48 @@ export default function ReaderPage() {
       persistProgress()
     }
   }, [persistProgress])
+
+  // Arrow keys turn pages, then chapters at the ends.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return
+
+      if (event.key === 'ArrowRight') {
+        if (currentPage < totalPages) goToPage(currentPage + 1)
+        else if (chapter?.nextChapter && storyId) navigate(`/read/${storyId}/${chapter.nextChapter}`)
+        else return
+        event.preventDefault()
+      } else if (event.key === 'ArrowLeft') {
+        if (currentPage > 1) goToPage(currentPage - 1)
+        else if (chapter?.previousChapter && storyId) navigate(`/read/${storyId}/${chapter.previousChapter}`)
+        else return
+        event.preventDefault()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [currentPage, totalPages, chapter, storyId, goToPage, navigate])
+
+  // Swipe left and right to change page.
+  const touchStart = useRef<{ x: number; y: number } | null>(null)
+  const handleTouchStart = (event: React.TouchEvent) => {
+    const touch = event.touches[0]
+    touchStart.current = { x: touch.clientX, y: touch.clientY }
+  }
+  const handleTouchEnd = (event: React.TouchEvent) => {
+    const start = touchStart.current
+    touchStart.current = null
+    if (!start) return
+    const touch = event.changedTouches[0]
+    const dx = touch.clientX - start.x
+    const dy = touch.clientY - start.y
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy)) return
+    if (dx < 0 && currentPage < totalPages) goToPage(currentPage + 1)
+    if (dx > 0 && currentPage > 1) goToPage(currentPage - 1)
+  }
 
   const handleBookmarkPage = useCallback(() => {
     if (!chapterId) return
@@ -143,10 +238,7 @@ export default function ReaderPage() {
     setTimeout(() => setShowBookmarkToast(false), 2000)
   }, [chapterId, currentPage, addBookmark, removeBookmark, bookmarks])
 
-  const pageContent = chapter
-    ? getPageContent(chapter.content, currentPage)
-    : ''
-  const paragraphs = splitParagraphs(pageContent)
+  const pageParagraphs = pages[Math.min(currentPage, pages.length) - 1] ?? []
 
   const isBookmarked = bookmarks.some(
     (b) => b.chapterId === chapterId && b.pageNumber === currentPage
@@ -169,6 +261,7 @@ export default function ReaderPage() {
         <div className="flex items-center gap-1">
           {/* Zoom */}
           <Button size="icon" variant="ghost" className="h-8 w-8"
+            aria-label="Zoom out"
             onClick={() => updateSettings({ zoom: Math.max(0.6, settings.zoom - 0.1) })}>
             <ZoomOut className="h-4 w-4" />
           </Button>
@@ -176,22 +269,28 @@ export default function ReaderPage() {
             {Math.round(settings.zoom * 100)}%
           </span>
           <Button size="icon" variant="ghost" className="h-8 w-8"
+            aria-label="Zoom in"
             onClick={() => updateSettings({ zoom: Math.min(1.6, settings.zoom + 0.1) })}>
             <ZoomIn className="h-4 w-4" />
           </Button>
 
           {/* Bookmark current page */}
-          <Button size="icon" variant="ghost" className="h-8 w-8" onClick={handleBookmarkPage}>
+          <Button size="icon" variant="ghost" className="h-8 w-8"
+            aria-label={isBookmarked ? 'Remove page bookmark' : 'Bookmark this page'}
+            onClick={handleBookmarkPage}>
             <Bookmark className={`h-4 w-4 ${isBookmarked ? 'fill-crail text-crail' : ''}`} />
           </Button>
 
           {/* Focus mode */}
-          <Button size="icon" variant="ghost" className="h-8 w-8" onClick={toggleFocusMode}>
+          <Button size="icon" variant="ghost" className="h-8 w-8"
+            aria-label={settings.isFocusMode ? 'Leave focus mode' : 'Enter focus mode'}
+            onClick={toggleFocusMode}>
             {settings.isFocusMode ? <Minimize2 className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
           </Button>
 
           {/* Settings */}
           <Button size="icon" variant="ghost" className="h-8 w-8"
+            aria-label="Reading settings"
             onClick={() => setShowSettings(!showSettings)}>
             <Settings2 className="h-4 w-4" />
           </Button>
@@ -277,7 +376,11 @@ export default function ReaderPage() {
       </AnimatePresence>
 
       {/* Paper area */}
-      <div className="flex-1 flex flex-col items-center py-6 px-4 overflow-auto">
+      <div
+        className="flex-1 flex flex-col items-center py-6 px-4 overflow-auto"
+        onTouchStart={handleTouchStart}
+        onTouchEnd={handleTouchEnd}
+      >
         {loading ? (
           <div className="paper-page animate-pulse">
             <div className="space-y-3">
@@ -285,6 +388,14 @@ export default function ReaderPage() {
                 <div key={i} className={`h-4 bg-cloudy-100 rounded ${i % 7 === 6 ? 'w-2/3' : 'w-full'}`} />
               ))}
             </div>
+          </div>
+        ) : loadError ? (
+          <div className="paper-page text-center py-16">
+            <p className="font-serif text-lg text-foreground mb-2">Chapter not available</p>
+            <p className="text-sm text-cloudy-500 mb-6">{loadError}</p>
+            <Link to={`/story/${storyId}`}>
+              <Button variant="outline">Back to the story</Button>
+            </Link>
           </div>
         ) : (
           <AnimatePresence mode="wait">
@@ -324,13 +435,13 @@ export default function ReaderPage() {
                 </div>
               )}
 
-                            {/* Page content. Zoom changes the text size, not a CSS scale, so
+              {/* Page content. Zoom changes the text size, not a CSS scale, so
                   selection and sticky bars keep working. */}
               <div
                 className={`${fontClass} text-foreground leading-relaxed`}
                 style={{ fontSize: settings.fontSize * settings.zoom, ...lineSpacingStyle }}
               >
-                {paragraphs.map((paragraph, index) => (
+                {pageParagraphs.map((paragraph, index) => (
                   <p key={index} className="mt-0 mb-4 last:mb-0">
                     {settings.isBionicMode ? <BionicText text={paragraph} /> : paragraph}
                   </p>
@@ -365,8 +476,9 @@ export default function ReaderPage() {
             size="icon"
             variant="outline"
             className="h-8 w-8 shrink-0"
+            aria-label="Previous page"
             disabled={currentPage <= 1}
-            onClick={() => setPage(currentPage - 1)}
+            onClick={() => goToPage(currentPage - 1)}
           >
             <ChevronLeft className="h-4 w-4" />
           </Button>
@@ -376,7 +488,7 @@ export default function ReaderPage() {
             onClick={(e) => {
               const rect = e.currentTarget.getBoundingClientRect()
               const pct = (e.clientX - rect.left) / rect.width
-              setPage(Math.max(1, Math.min(totalPages, Math.round(pct * totalPages))))
+              goToPage(Math.round(pct * totalPages))
             }}
           >
             <motion.div
@@ -390,8 +502,9 @@ export default function ReaderPage() {
             size="icon"
             variant="outline"
             className="h-8 w-8 shrink-0"
+            aria-label="Next page"
             disabled={currentPage >= totalPages}
-            onClick={() => setPage(currentPage + 1)}
+            onClick={() => goToPage(currentPage + 1)}
           >
             <ChevronRight className="h-4 w-4" />
           </Button>

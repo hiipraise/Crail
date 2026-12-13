@@ -1,4 +1,4 @@
-import type { Chapter, ChapterListItem, Comment, ReadingProgress, Story, StoryAnalytics, User } from '@/types'
+import type { Chapter, ChapterListItem, Comment, ContinueReadingItem, ReadingProgress, Story, StoryAnalytics, User, Version } from '@/types'
 import { toListItem } from '@/lib/mockData'
 import { estimatePages } from '@/lib/utils'
 import {
@@ -19,6 +19,9 @@ type Query = Record<string, unknown>
 const LATENCY = 160
 const SESSION_TTL = 1000 * 60 * 60 * 24 * 30
 const PBKDF2_ITERATIONS = 120_000
+const MIN_PUBLISH_WORDS = 20
+const STATUSES = ['draft', 'ongoing', 'completed', 'hiatus'] as const
+const RATINGS = ['everyone', 'teen', 'mature'] as const
 
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value))
 const response = <T>(data: T): Promise<{ data: T }> =>
@@ -285,11 +288,81 @@ export const storiesApi = {
     const state = readState()
     const story = findStory(state, id)
     if (!story) throw new Error('Story not found')
-    story.title = String(form.get('title') ?? story.title)
-    story.description = String(form.get('description') ?? story.description)
+
+    // Only fields the form sends change, so a settings panel can save one part
+    // without wiping the rest.
+    const text = (key: string) => {
+      const value = form.get(key)
+      return typeof value === 'string' ? value.trim() : null
+    }
+    const list = (key: string) =>
+      (text(key) ?? '').split(',').map((entry) => entry.trim()).filter(Boolean)
+
+    const title = text('title')
+    if (title) story.title = title
+
+    const description = text('description')
+    if (description !== null) {
+      story.description = description
+      story.summary = description || story.summary
+    }
+    if (form.has('genre')) {
+      const genres = list('genre')
+      if (genres.length > 0) story.genre = genres
+    }
+    if (form.has('tags')) story.tags = list('tags')
+    if (form.has('language')) {
+      const language = text('language')
+      if (language) story.language = language
+    }
+    if (form.has('contentRating')) {
+      const rating = text('contentRating')
+      if (rating && RATINGS.includes(rating as (typeof RATINGS)[number])) {
+        story.contentRating = rating as Story['contentRating']
+      }
+    }
+    if (form.has('status')) {
+      const status = text('status')
+      if (status && STATUSES.includes(status as (typeof STATUSES)[number])) {
+        story.status = status as Story['status']
+        story.isComplete = status === 'completed'
+      }
+    }
+    if (form.has('coverImage')) {
+      const coverImage = text('coverImage')
+      if (coverImage) story.coverImage = coverImage
+    }
+
     story.updatedAt = new Date().toISOString()
     commit(state)
     return response(story)
+  },
+  /** Stories this reader started but has not finished, newest first. */
+  continueReading: async () => {
+    const state = readState()
+    const bucket = state.progress[activeUserId()] ?? {}
+    const items: ContinueReadingItem[] = []
+
+    for (const record of Object.values(bucket)) {
+      if (!record.chapterId || record.progress >= 1) continue
+      const story = state.stories.find((entry) => entry._id === record.storyId)
+      if (!story) continue
+      const chapter = state.chapters.find((entry) => entry._id === record.chapterId)
+      const chapterPages = record.chapterPages ?? (chapter ? estimatePages(chapter.content) : 1)
+      items.push({
+        story: toListItem(story),
+        chapterId: record.chapterId,
+        chapterTitle: chapter?.title ?? `Chapter ${record.chapterNumber}`,
+        chapterNumber: record.chapterNumber,
+        pageNumber: record.pageNumber,
+        pagePercent: Math.round(Math.min(1, record.pageNumber / Math.max(1, chapterPages)) * 100),
+        percent: Math.round(Math.min(1, Math.max(0, record.progress)) * 100),
+        lastReadAt: record.lastReadAt
+      })
+    }
+
+    items.sort((a, b) => Date.parse(b.lastReadAt) - Date.parse(a.lastReadAt))
+    return response({ items: items.slice(0, 6) })
   },
   delete: async (id: string) => {
     const state = readState()
@@ -345,6 +418,30 @@ export const storiesApi = {
 const isLive = (chapter: Chapter) =>
   chapter.isPublished && (!chapter.scheduledAt || Date.parse(chapter.scheduledAt) <= Date.now())
 
+/** Publishing rules: a real title and enough text to be worth a reader's time. */
+function assertPublishable(chapter: Chapter) {
+  if (!chapter.title.trim()) throw new Error('Give the chapter a title before you publish it.')
+  if (words(chapter.content) < MIN_PUBLISH_WORDS) {
+    throw new Error(`Write at least ${MIN_PUBLISH_WORDS} words before you publish this chapter.`)
+  }
+}
+
+/** Snapshots on publish are what the "restore" list shows. */
+function recordVersion(state: ClientState, chapter: Chapter, story: Story | undefined) {
+  const versions = state.versions[chapter._id] ?? []
+  const snapshot: Version = {
+    _id: `version-${crypto.randomUUID()}`,
+    chapterId: chapter._id,
+    versionNumber: versions.length + 1,
+    title: chapter.title,
+    content: chapter.content,
+    wordCount: chapter.wordCount,
+    createdAt: new Date().toISOString(),
+    createdBy: story?.author._id ?? 'local'
+  }
+  state.versions[chapter._id] = [...versions, snapshot]
+}
+
 export const chaptersApi = {
   list: async (storyId: string) => {
     const state = readState()
@@ -360,6 +457,10 @@ export const chaptersApi = {
     const story = findStory(state, storyId)
     const chapter = state.chapters.find((c) => c._id === chapterId && (!story || c.storyId === story._id))
     if (!chapter) throw new Error('Chapter not found')
+
+    // Drafts and future-scheduled chapters are for the author only.
+    const isAuthor = Boolean(story && getSessionUserId() === story.author._id)
+    if (!isAuthor && !isLive(chapter)) throw new Error('This chapter is not published yet.')
 
     // Neighbours come from the story's live chapters, so the reader can always
     // move on instead of trusting pre-baked ids.
@@ -407,6 +508,7 @@ export const chaptersApi = {
     chapter.title = data.title ?? chapter.title
     chapter.content = data.content ?? chapter.content
     chapter.wordCount = data.wordCount ?? data.word_count ?? words(chapter.content)
+    if (data.authorNote !== undefined) chapter.authorNote = data.authorNote
     chapter.updatedAt = new Date().toISOString()
     if (story) {
       const siblings = state.chapters.filter((c) => c.storyId === story._id)
@@ -422,19 +524,137 @@ export const chaptersApi = {
     const story = findStory(state, storyId)
     const chapter = state.chapters.find((c) => c._id === chapterId)
     if (!chapter) throw new Error('Chapter not found')
+    assertPublishable(chapter)
+
+    const now = new Date().toISOString()
     chapter.isPublished = true
-    chapter.publishedAt = new Date().toISOString()
+    chapter.publishedAt = now
+    chapter.scheduledAt = undefined
+    chapter.updatedAt = now
+    recordVersion(state, chapter, story)
+
     if (story) {
-      story.updatedAt = chapter.updatedAt
-      story.lastChapterAt = chapter.publishedAt
+      story.updatedAt = now
+      story.lastChapterAt = now
       if (story.status === 'draft') story.status = 'ongoing'
     }
     commit(state)
     return response(chapter)
   },
-  schedule: async () => response({ ok: true }),
-  versions: async () => response({ items: [] }),
-  restoreVersion: async () => response({ ok: true })
+  unpublish: async (storyId: string, chapterId: string) => {
+    const state = readState()
+    const story = findStory(state, storyId)
+    const chapter = state.chapters.find((c) => c._id === chapterId)
+    if (!chapter) throw new Error('Chapter not found')
+
+    chapter.isPublished = false
+    chapter.publishedAt = undefined
+    chapter.scheduledAt = undefined
+    chapter.updatedAt = new Date().toISOString()
+    if (story) {
+      story.updatedAt = chapter.updatedAt
+      const anyLive = state.chapters.some((c) => c.storyId === story._id && isLive(c))
+      if (!anyLive && story.status === 'ongoing') story.status = 'draft'
+    }
+    commit(state)
+    return response(chapter)
+  },
+  remove: async (storyId: string, chapterId: string) => {
+    const state = readState()
+    const story = findStory(state, storyId)
+    const chapter = state.chapters.find((c) => c._id === chapterId)
+    if (!chapter) throw new Error('Chapter not found')
+
+    state.chapters = state.chapters.filter((c) => c._id !== chapterId)
+    delete state.versions[chapterId]
+
+    // Keep numbering dense, so "Chapter 3" never follows "Chapter 1".
+    const remaining = state.chapters
+      .filter((c) => c.storyId === chapter.storyId)
+      .sort((a, b) => a.number - b.number)
+    remaining.forEach((entry, index) => { entry.number = index + 1 })
+
+    if (story) {
+      story.chapterCount = remaining.length
+      story.wordCount = remaining.reduce((sum, c) => sum + c.wordCount, 0)
+      story.updatedAt = new Date().toISOString()
+    }
+    commit(state)
+    return response({ ok: true })
+  },
+  reorder: async (storyId: string, chapterId: string, direction: 'up' | 'down') => {
+    const state = readState()
+    const story = findStory(state, storyId)
+    if (!story) throw new Error('Story not found')
+
+    const ordered = state.chapters
+      .filter((c) => c.storyId === story._id)
+      .sort((a, b) => a.number - b.number)
+    const index = ordered.findIndex((c) => c._id === chapterId)
+    if (index < 0) throw new Error('Chapter not found')
+
+    const target = direction === 'up' ? index - 1 : index + 1
+    if (target < 0 || target >= ordered.length) throw new Error('That chapter is already at the end of the list.')
+
+    const current = ordered[index]
+    const neighbour = ordered[target]
+    const swap = current.number
+    current.number = neighbour.number
+    neighbour.number = swap
+    current.updatedAt = new Date().toISOString()
+    story.updatedAt = current.updatedAt
+    commit(state)
+    return response({ ok: true })
+  },
+  schedule: async (storyId: string, chapterId: string, at: string | null) => {
+    const state = readState()
+    const story = findStory(state, storyId)
+    const chapter = state.chapters.find((c) => c._id === chapterId && (!story || c.storyId === story._id))
+    if (!chapter) throw new Error('Chapter not found')
+
+    if (at) {
+      const when = Date.parse(at)
+      if (Number.isNaN(when)) throw new Error('That date is not valid.')
+      if (when <= Date.now()) throw new Error('Pick a time in the future.')
+      assertPublishable(chapter)
+      chapter.isPublished = true
+      chapter.scheduledAt = new Date(when).toISOString()
+      chapter.publishedAt = undefined
+    } else {
+      chapter.scheduledAt = undefined
+    }
+
+    chapter.updatedAt = new Date().toISOString()
+    if (story) story.updatedAt = chapter.updatedAt
+    commit(state)
+    return response(chapter)
+  },
+  versions: async (storyId: string, chapterId: string) => {
+    const state = readState()
+    const items = [...(state.versions[chapterId] ?? [])].sort((a, b) => b.versionNumber - a.versionNumber)
+    return response({ items, total: items.length })
+  },
+  restoreVersion: async (storyId: string, chapterId: string, versionId: string) => {
+    const state = readState()
+    const story = findStory(state, storyId)
+    const chapter = state.chapters.find((c) => c._id === chapterId)
+    if (!chapter) throw new Error('Chapter not found')
+
+    const version = (state.versions[chapterId] ?? []).find((entry) => entry._id === versionId)
+    if (!version) throw new Error('That version is not stored.')
+
+    chapter.title = version.title
+    chapter.content = version.content
+    chapter.wordCount = version.wordCount
+    chapter.updatedAt = new Date().toISOString()
+    if (story) {
+      const siblings = state.chapters.filter((c) => c.storyId === story._id)
+      story.wordCount = siblings.reduce((sum, c) => sum + c.wordCount, 0)
+      story.updatedAt = chapter.updatedAt
+    }
+    commit(state)
+    return response(chapter)
+  }
 }
 
 // ─── Reading progress ────────────────────────────────────────────────────────
@@ -444,7 +664,7 @@ export const progressApi = {
     const state = readState()
     return response(state.progress[activeUserId()]?.[storyId] ?? null)
   },
-  update: async (storyId: string, data: Partial<ReadingProgress>) => {
+  update: async (storyId: string, data: Partial<ReadingProgress> & { chapterPages?: number }) => {
     const state = readState()
     const userId = activeUserId()
     const bucket = state.progress[userId] ?? {}
@@ -457,7 +677,9 @@ export const progressApi = {
       .sort((a, b) => a.number - b.number)
     const activeChapter = state.chapters.find((chapter) => chapter._id === (data.chapterId ?? existing?.chapterId))
     const chapterIndex = activeChapter ? liveChapters.findIndex((chapter) => chapter._id === activeChapter._id) : -1
-    const chapterPages = activeChapter ? estimatePages(activeChapter.content) : 1
+    // The reader knows its real page count at the current text size; the
+    // estimate is only the fallback.
+    const chapterPages = Math.max(1, data.chapterPages ?? (activeChapter ? estimatePages(activeChapter.content) : 1))
     const pageRatio = Math.min(1, (data.pageNumber ?? existing?.pageNumber ?? 1) / Math.max(1, chapterPages))
     const storyProgress = chapterIndex >= 0
       ? Math.min(1, (chapterIndex + pageRatio) / liveChapters.length)
@@ -470,6 +692,7 @@ export const progressApi = {
       chapterId: data.chapterId ?? existing?.chapterId ?? '',
       chapterNumber: data.chapterNumber ?? existing?.chapterNumber ?? 0,
       pageNumber: data.pageNumber ?? existing?.pageNumber ?? 1,
+      chapterPages,
       progress: storyProgress,
       lastReadAt: new Date().toISOString(),
       // Saving a page position must never discard stored annotations.
@@ -523,7 +746,14 @@ export const aiApi = {
     return response({ tags: bank.filter((_, index) => index < Math.max(3, Math.min(6, Math.ceil(words(content) / 120)))) })
   },
   grammarCheck: async () => response({ suggestions: ['Demo mode: no grammar issues found.'] }),
-  previouslySummary: async () => response({ summary: 'Previously, our characters crossed a threshold and found a question waiting.' }),
+  previouslySummary: async (content?: string) => {
+    const opening = (content ?? '').trim().split(/\s+/).slice(0, 12).join(' ')
+    return response({
+      summary: opening
+        ? `Previously: ${opening}… and the chapter opened a new question.`
+        : 'Previously, our characters crossed a threshold and found a question waiting.'
+    })
+  },
   generateCover: async () => response({ coverImage: null }),
   tts: async () => response(new Blob(['Demo audio is unavailable offline.'], { type: 'text/plain' }))
 }

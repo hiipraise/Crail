@@ -1,11 +1,12 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { Eye, EyeOff, ArrowLeft, CheckCircle2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useAuthStore } from '@/store/authStore'
+import { safeRedirect } from '@/lib/utils'
 
 const requirements = [
   { label: 'At least 8 characters', test: (p: string) => p.length >= 8 },
@@ -15,9 +16,13 @@ const requirements = [
 
 export default function RegisterPage() {
   const navigate = useNavigate()
-  const { register, isLoading, error, clearError } = useAuthStore()
+  const [searchParams] = useSearchParams()
+  const { register, isLoading, error, clearError, isAuthenticated } = useAuthStore()
   const [form, setForm] = useState({ username: '', email: '', displayName: '', password: '' })
   const [showPassword, setShowPassword] = useState(false)
+
+  const next = safeRedirect(searchParams.get('next'))
+  const loginHref = next === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`
 
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement>) => {
     setForm({ ...form, [k]: e.target.value })
@@ -28,9 +33,11 @@ export default function RegisterPage() {
     e.preventDefault()
     try {
       await register(form.username, form.email, form.password, form.displayName)
-      navigate('/', { replace: true })
+      navigate(next, { replace: true })
     } catch { /* handled */ }
   }
+
+  if (isAuthenticated) return <Navigate to={next} replace />
 
   return (
     <div className="min-h-screen bg-pampas flex flex-col">
@@ -125,7 +132,7 @@ export default function RegisterPage() {
 
           <p className="text-center text-sm text-cloudy-500 mt-4">
             Already have an account?{' '}
-            <Link to="/login" className="text-crail font-medium">Sign in</Link>
+            <Link to={loginHref} className="text-crail font-medium">Sign in</Link>
           </p>
         </motion.div>
       </div>

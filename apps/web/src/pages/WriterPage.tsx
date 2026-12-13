@@ -1,16 +1,86 @@
-import { useEffect, useState, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
-  ChevronLeft, Plus, Eye, Sparkles, Timer,
-  BookOpen, PanelLeft, X, Check, PenLine, Pencil
+  ChevronLeft, Plus, Eye, EyeOff, Sparkles, Timer, BookOpen, PanelLeft, X, Check,
+  PenLine, Pencil, Settings2, History, ArrowUp, ArrowDown, Trash2, Pause, Play
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { storiesApi, chaptersApi, aiApi } from '@/lib/api'
 import { useAutosave } from '@/hooks/useAutosave'
 import { useUIStore } from '@/store/uiStore'
-import type { Story, ChapterListItem } from '@/types'
+import { readSprint, writeSprint, type SprintState } from '@/lib/storage'
+import type { Story, ChapterListItem, Version } from '@/types'
+
+const GENRES = ['Fantasy', 'Sci-Fi', 'Romance', 'Horror', 'Mystery', 'Thriller', 'Historical', 'Contemporary', 'Adventure', 'Drama']
+const RATINGS = [
+  { value: 'everyone', label: 'Everyone' },
+  { value: 'teen', label: 'Teen' },
+  { value: 'mature', label: 'Mature' }
+]
+const STORY_STATUSES = [
+  { value: 'draft', label: 'Draft' },
+  { value: 'ongoing', label: 'Ongoing' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'hiatus', label: 'Hiatus' }
+]
+const SPRINT_GOALS = [250, 500, 1000]
+
+const errorText = (err: unknown, fallback: string) =>
+  err instanceof Error && err.message ? err.message : fallback
+
+// ─── Small modal shell ───────────────────────────────────────────────────────
+function Modal({
+  title,
+  children,
+  onClose,
+  wide
+}: {
+  title: string
+  children: React.ReactNode
+  onClose: () => void
+  wide?: boolean
+}) {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+    >
+      <motion.div
+        initial={{ scale: 0.96, opacity: 0, y: 10 }}
+        animate={{ scale: 1, opacity: 1, y: 0 }}
+        exit={{ scale: 0.96, opacity: 0 }}
+        transition={{ type: 'spring', stiffness: 400, damping: 30 }}
+        className={`bg-white rounded-2xl shadow-paper-lg p-6 w-full ${wide ? 'max-w-xl' : 'max-w-sm'} max-h-[90vh] overflow-y-auto`}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <h3 className="font-serif font-semibold text-base">{title}</h3>
+          <button onClick={onClose} className="text-cloudy-400 p-1" aria-label="Close">
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+        {children}
+      </motion.div>
+    </motion.div>
+  )
+}
 
 // ─── New Story Modal ─────────────────────────────────────────────────────────
 function NewStoryModal({ onCreated }: { onCreated: (id: string) => void }) {
@@ -31,8 +101,8 @@ function NewStoryModal({ onCreated }: { onCreated: (id: string) => void }) {
       const { data } = await storiesApi.create(form)
       addToast({ title: 'Story created!', variant: 'success' })
       onCreated(data._id)
-    } catch {
-      addToast({ title: 'Failed to create story', variant: 'error' })
+    } catch (err) {
+      addToast({ title: 'Failed to create story', description: errorText(err, ''), variant: 'error' })
     } finally {
       setLoading(false)
     }
@@ -97,61 +167,26 @@ function NewChapterModal({
   }
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40"
-      onClick={onCancel}
-    >
-      <motion.div
-        initial={{ scale: 0.95, opacity: 0, y: 10 }}
-        animate={{ scale: 1, opacity: 1, y: 0 }}
-        exit={{ scale: 0.95, opacity: 0 }}
-        transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-        className="bg-white rounded-2xl shadow-paper-lg p-6 w-full max-w-sm"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center gap-3 mb-5">
-          <div className="w-9 h-9 rounded-xl bg-crail-50 flex items-center justify-center shrink-0">
-            <BookOpen className="h-4 w-4 text-crail" />
-          </div>
-          <div>
-            <h3 className="font-serif font-semibold text-base">New chapter</h3>
-            <p className="text-xs text-cloudy-400">Chapter {chapterNumber}</p>
-          </div>
-        </div>
-
-        <div className="space-y-3">
-          <div>
-            <label className="text-sm font-medium mb-1.5 block">Chapter title</label>
-            <Input
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. The Beginning, Arrival, Part One…"
-              autoFocus
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleSubmit()
-                if (e.key === 'Escape') onCancel()
-              }}
-            />
-            <p className="text-xs text-cloudy-400 mt-1">
-              You can change this at any time from the editor.
-            </p>
-          </div>
-
-          <div className="flex gap-2 pt-1">
-            <Button variant="outline" className="flex-1" onClick={onCancel}>
-              Cancel
-            </Button>
-            <Button className="flex-1 gap-1" onClick={handleSubmit}
-              disabled={!title.trim()}>
-              <Plus className="h-4 w-4" /> Create
-            </Button>
-          </div>
-        </div>
-      </motion.div>
-    </motion.div>
+    <Modal title="New chapter" onClose={onCancel}>
+      <p className="text-xs text-cloudy-400 mb-3">Chapter {chapterNumber}</p>
+      <label className="text-sm font-medium mb-1.5 block">Chapter title</label>
+      <Input
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        placeholder="e.g. The Beginning, Arrival, Part One…"
+        autoFocus
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') handleSubmit()
+        }}
+      />
+      <p className="text-xs text-cloudy-400 mt-1">You can change this at any time from the editor.</p>
+      <div className="flex gap-2 pt-4">
+        <Button variant="outline" className="flex-1" onClick={onCancel}>Cancel</Button>
+        <Button className="flex-1 gap-1" onClick={handleSubmit} disabled={!title.trim()}>
+          <Plus className="h-4 w-4" /> Create
+        </Button>
+      </div>
+    </Modal>
   )
 }
 
@@ -168,40 +203,438 @@ function RenameChapterModal({
   const [title, setTitle] = useState(currentTitle)
 
   return (
-    <motion.div
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40"
-      onClick={onCancel}
-    >
-      <motion.div
-        initial={{ scale: 0.95, opacity: 0, y: 10 }}
-        animate={{ scale: 1, opacity: 1, y: 0 }}
-        exit={{ scale: 0.95, opacity: 0 }}
-        transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-        className="bg-white rounded-2xl shadow-paper-lg p-6 w-full max-w-sm"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <h3 className="font-serif font-semibold text-base mb-4">Rename chapter</h3>
-        <Input
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          autoFocus
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && title.trim()) onConfirm(title.trim())
-            if (e.key === 'Escape') onCancel()
-          }}
-        />
-        <div className="flex gap-2 mt-3">
-          <Button variant="outline" className="flex-1" onClick={onCancel}>Cancel</Button>
-          <Button className="flex-1" onClick={() => title.trim() && onConfirm(title.trim())}
-            disabled={!title.trim()}>
-            <Check className="h-4 w-4 mr-1" /> Save
+    <Modal title="Rename chapter" onClose={onCancel}>
+      <Input
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        autoFocus
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && title.trim()) onConfirm(title.trim())
+        }}
+      />
+      <div className="flex gap-2 mt-4">
+        <Button variant="outline" className="flex-1" onClick={onCancel}>Cancel</Button>
+        <Button className="flex-1" onClick={() => title.trim() && onConfirm(title.trim())}
+          disabled={!title.trim()}>
+          <Check className="h-4 w-4 mr-1" /> Save
+        </Button>
+      </div>
+    </Modal>
+  )
+}
+
+// ─── Story settings ──────────────────────────────────────────────────────────
+function StorySettingsModal({
+  story,
+  onSaved,
+  onClose
+}: {
+  story: Story
+  onSaved: (story: Story) => void
+  onClose: () => void
+}) {
+  const { addToast } = useUIStore()
+  const [title, setTitle] = useState(story.title)
+  const [description, setDescription] = useState(story.description)
+  const [genres, setGenres] = useState<string[]>(story.genre)
+  const [tags, setTags] = useState(story.tags.join(', '))
+  const [language, setLanguage] = useState(story.language)
+  const [rating, setRating] = useState(story.contentRating)
+  const [status, setStatus] = useState(story.status)
+  const [cover, setCover] = useState(story.coverImage ?? '')
+  const [saving, setSaving] = useState(false)
+
+  const toggleGenre = (genre: string) => {
+    setGenres((current) =>
+      current.includes(genre) ? current.filter((entry) => entry !== genre) : [...current, genre]
+    )
+  }
+
+  const pickCover = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    if (file.size > 2 * 1024 * 1024) {
+      addToast({ title: 'Cover is too large', description: 'Use an image under 2 MB.', variant: 'error' })
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => setCover(String(reader.result ?? ''))
+    reader.onerror = () => addToast({ title: 'Could not read that image', variant: 'error' })
+    reader.readAsDataURL(file)
+  }
+
+  const save = async () => {
+    if (!title.trim()) {
+      addToast({ title: 'A story needs a title', variant: 'error' })
+      return
+    }
+    setSaving(true)
+    try {
+      const form = new FormData()
+      form.append('title', title)
+      form.append('description', description)
+      form.append('genre', genres.join(', '))
+      form.append('tags', tags)
+      form.append('language', language)
+      form.append('contentRating', rating)
+      form.append('status', status)
+      form.append('coverImage', cover)
+      const { data } = await storiesApi.update(story._id, form)
+      onSaved(data)
+      addToast({ title: 'Story settings saved', variant: 'success' })
+      onClose()
+    } catch (err) {
+      addToast({
+        title: "Couldn't save story settings",
+        description: errorText(err, ''),
+        variant: 'error'
+      })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <Modal title="Story settings" onClose={onClose} wide>
+      <div className="space-y-4">
+        <div>
+          <label className="text-sm font-medium mb-1.5 block">Title</label>
+          <Input value={title} onChange={(e) => setTitle(e.target.value)} />
+        </div>
+
+        <div>
+          <label className="text-sm font-medium mb-1.5 block">Description</label>
+          <Textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} />
+        </div>
+
+        <div>
+          <label className="text-sm font-medium mb-1.5 block">Genres</label>
+          <div className="flex flex-wrap gap-2">
+            {GENRES.map((genre) => (
+              <button
+                key={genre}
+                onClick={() => toggleGenre(genre)}
+                aria-pressed={genres.includes(genre)}
+                className={`text-xs px-3 py-1.5 rounded-full border transition-colors ${
+                  genres.includes(genre)
+                    ? 'bg-crail text-white border-crail'
+                    : 'bg-white border-cloudy-200 text-foreground'
+                }`}
+              >
+                {genre}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <label className="text-sm font-medium mb-1.5 block">Tags</label>
+          <Input value={tags} onChange={(e) => setTags(e.target.value)}
+            placeholder="slow burn, found family, magic archives" />
+          <p className="text-xs text-cloudy-400 mt-1">Separate tags with commas.</p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className="text-sm font-medium mb-1.5 block">Rating</label>
+            <select
+              value={rating}
+              onChange={(e) => setRating(e.target.value as Story['contentRating'])}
+              className="w-full h-10 rounded-lg border border-cloudy-200 bg-white px-3 text-sm"
+            >
+              {RATINGS.map(({ value, label }) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="text-sm font-medium mb-1.5 block">Status</label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as Story['status'])}
+              className="w-full h-10 rounded-lg border border-cloudy-200 bg-white px-3 text-sm"
+            >
+              {STORY_STATUSES.map(({ value, label }) => (
+                <option key={value} value={value}>{label}</option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label className="text-sm font-medium mb-1.5 block">Language</label>
+          <Input value={language} onChange={(e) => setLanguage(e.target.value)} />
+        </div>
+
+        <div>
+          <label className="text-sm font-medium mb-1.5 block">Cover</label>
+          <div className="flex items-center gap-3">
+            {cover ? (
+              <img src={cover} alt="Story cover" className="w-14 h-20 rounded-lg object-cover border border-cloudy-200" />
+            ) : (
+              <div className="w-14 h-20 rounded-lg bg-pampas-dark border border-cloudy-200" />
+            )}
+            <div>
+              <input
+                type="file"
+                accept="image/*"
+                onChange={pickCover}
+                className="block text-xs text-cloudy-500 file:mr-3 file:rounded-lg file:border-0 file:bg-crail-50 file:px-3 file:py-1.5 file:text-crail file:text-xs"
+              />
+              <p className="text-xs text-cloudy-400 mt-1">JPG, PNG or WebP. Max 2 MB.</p>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex gap-2 pt-1">
+          <Button variant="outline" className="flex-1" onClick={onClose}>Cancel</Button>
+          <Button className="flex-1 gap-1" onClick={save} disabled={saving}>
+            <Check className="h-4 w-4" /> {saving ? 'Saving…' : 'Save settings'}
           </Button>
         </div>
-      </motion.div>
-    </motion.div>
+      </div>
+    </Modal>
+  )
+}
+
+// ─── Chapter panel: schedule and version history ─────────────────────────────
+function ChapterPanel({
+  chapter,
+  versions,
+  onPublish,
+  onUnpublish,
+  onSchedule,
+  onRestore,
+  onClose
+}: {
+  chapter: ChapterListItem
+  versions: Version[]
+  onPublish: () => Promise<void>
+  onUnpublish: () => Promise<void>
+  onSchedule: (at: string | null) => Promise<void>
+  onRestore: (versionId: string) => Promise<void>
+  onClose: () => void
+}) {
+  const [scheduleAt, setScheduleAt] = useState(
+    chapter.scheduledAt ? chapter.scheduledAt.slice(0, 16) : ''
+  )
+  const [busy, setBusy] = useState(false)
+
+  const run = async (work: () => Promise<void>) => {
+    setBusy(true)
+    try {
+      await work()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal title={`Chapter ${chapter.number} publishing`} onClose={onClose} wide>
+      <div className="space-y-5">
+        <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-pampas">
+          <div>
+            <p className="text-sm font-medium">{chapter.title}</p>
+            <p className="text-xs text-cloudy-400">
+              {chapter.isPublished
+                ? chapter.scheduledAt
+                  ? `Scheduled for ${new Date(chapter.scheduledAt).toLocaleString()}`
+                  : 'Published'
+                : 'Draft — only you can see it'}
+            </p>
+          </div>
+          {chapter.isPublished ? (
+            <Button size="sm" variant="outline" className="gap-1"
+              disabled={busy}
+              onClick={() => run(onUnpublish)}>
+              <EyeOff className="h-4 w-4" /> Unpublish
+            </Button>
+          ) : (
+            <Button size="sm" className="gap-1" disabled={busy} onClick={() => run(onPublish)}>
+              <Eye className="h-4 w-4" /> Publish now
+            </Button>
+          )}
+        </div>
+
+        <div>
+          <label className="text-sm font-medium mb-1.5 block">Schedule publish</label>
+          <div className="flex gap-2">
+            <input
+              type="datetime-local"
+              value={scheduleAt}
+              onChange={(e) => setScheduleAt(e.target.value)}
+              className="flex-1 h-10 rounded-lg border border-cloudy-200 bg-white px-3 text-sm"
+            />
+            <Button size="sm" disabled={!scheduleAt || busy}
+              onClick={() => run(() => onSchedule(scheduleAt))}>
+              Schedule
+            </Button>
+            <Button size="sm" variant="outline" disabled={!chapter.scheduledAt || busy}
+              onClick={() => run(async () => {
+                await onSchedule(null)
+                setScheduleAt('')
+              })}>
+              Clear
+            </Button>
+          </div>
+          <p className="text-xs text-cloudy-400 mt-1">
+            A scheduled chapter is visible only when its time arrives.
+          </p>
+        </div>
+
+        <div>
+          <p className="text-sm font-medium mb-2">Version history</p>
+          {versions.length === 0 ? (
+            <p className="text-xs text-cloudy-400">
+              Each publish stores a snapshot here, so you can restore an older draft.
+            </p>
+          ) : (
+            <ul className="space-y-2">
+              {versions.map((version) => (
+                <li key={version._id}
+                  className="flex items-center justify-between gap-3 p-2 rounded-lg border border-cloudy-100">
+                  <div>
+                    <p className="text-sm">Version {version.versionNumber}</p>
+                    <p className="text-xs text-cloudy-400">
+                      {new Date(version.createdAt).toLocaleString()} · {version.wordCount} words
+                    </p>
+                  </div>
+                  <Button size="sm" variant="outline" disabled={busy}
+                    onClick={() => run(() => onRestore(version._id))}>
+                    Restore
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </Modal>
+  )
+}
+
+// ─── Writing assist (simulated, local only) ──────────────────────────────────
+function AssistModal({
+  storyId,
+  chapterId,
+  content,
+  onStorySaved,
+  onClose
+}: {
+  storyId: string
+  chapterId: string
+  content: string
+  onStorySaved: (story: Story) => void
+  onClose: () => void
+}) {
+  const { addToast } = useUIStore()
+  const [tags, setTags] = useState<string[]>([])
+  const [summary, setSummary] = useState('')
+  const [busy, setBusy] = useState<'tags' | 'summary' | null>(null)
+
+  const suggestTags = async () => {
+    setBusy('tags')
+    try {
+      const { data } = await aiApi.generateTags(content)
+      setTags(data.tags ?? [])
+    } catch (err) {
+      addToast({ title: 'Could not suggest tags', description: errorText(err, ''), variant: 'error' })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const saveTags = async () => {
+    if (tags.length === 0) return
+    setBusy('tags')
+    try {
+      const form = new FormData()
+      form.append('tags', tags.join(', '))
+      const { data } = await storiesApi.update(storyId, form)
+      onStorySaved(data)
+      addToast({ title: 'Tags saved to the story', variant: 'success' })
+    } catch (err) {
+      addToast({ title: 'Could not save tags', description: errorText(err, ''), variant: 'error' })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const writeRecap = async () => {
+    setBusy('summary')
+    try {
+      const { data } = await aiApi.previouslySummary(content)
+      setSummary(data.summary)
+    } catch (err) {
+      addToast({ title: 'Could not write a recap', description: errorText(err, ''), variant: 'error' })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  const saveRecap = async () => {
+    if (!summary.trim()) return
+    setBusy('summary')
+    try {
+      await chaptersApi.update(storyId, chapterId, { authorNote: summary.trim() })
+      addToast({ title: 'Recap saved as the author note', variant: 'success' })
+    } catch (err) {
+      addToast({ title: 'Could not save the recap', description: errorText(err, ''), variant: 'error' })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <Modal title="Writing assist" onClose={onClose} wide>
+      <p className="text-xs text-cloudy-400 mb-4">
+        These suggestions are generated in this browser with no AI service. Nothing leaves your device.
+      </p>
+
+      <div className="space-y-4">
+        <div className="p-3 rounded-xl border border-cloudy-100">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-medium">Story tags</p>
+            <Button size="sm" variant="outline" className="gap-1"
+              disabled={busy !== null || !content.trim()} onClick={suggestTags}>
+              <Sparkles className="h-3.5 w-3.5" /> Suggest
+            </Button>
+          </div>
+          {tags.length > 0 && (
+            <>
+              <div className="flex flex-wrap gap-1.5 mt-3">
+                {tags.map((tag) => (
+                  <span key={tag} className="text-xs bg-pampas-dark text-cloudy-600 px-2 py-1 rounded-full">
+                    #{tag}
+                  </span>
+                ))}
+              </div>
+              <Button size="sm" className="mt-3 gap-1" disabled={busy !== null} onClick={saveTags}>
+                <Check className="h-3.5 w-3.5" /> Save these tags
+              </Button>
+            </>
+          )}
+        </div>
+
+        <div className="p-3 rounded-xl border border-cloudy-100">
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-sm font-medium">Previously, in this chapter</p>
+            <Button size="sm" variant="outline" className="gap-1"
+              disabled={busy !== null || !content.trim()} onClick={writeRecap}>
+              <Sparkles className="h-3.5 w-3.5" /> Write
+            </Button>
+          </div>
+          {summary && (
+            <>
+              <p className="text-sm text-foreground/80 mt-3">{summary}</p>
+              <Button size="sm" className="mt-3 gap-1" disabled={busy !== null} onClick={saveRecap}>
+                <Check className="h-3.5 w-3.5" /> Save as author note
+              </Button>
+            </>
+          )}
+        </div>
+      </div>
+    </Modal>
   )
 }
 
@@ -218,20 +651,23 @@ export default function WriterPage() {
   const [title, setTitle] = useState('')
   const [content, setContent] = useState('')
   const [wordCount, setWordCount] = useState(0)
-  const [aiLoading, setAiLoading] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
 
   // Modal states
   const [showNewChapter, setShowNewChapter] = useState(false)
   const [renamingChapterId, setRenamingChapterId] = useState<string | null>(null)
+  const [showStorySettings, setShowStorySettings] = useState(false)
+  const [showChapterPanel, setShowChapterPanel] = useState(false)
+  const [showAssist, setShowAssist] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<ChapterListItem | null>(null)
+  const [versions, setVersions] = useState<Version[]>([])
   const renamingChapter = chapters.find((c) => c._id === renamingChapterId)
+  const activeChapter = chapters.find((c) => c._id === activeChapterId)
 
   // Sprint
-  const [sprintActive, setSprintActive] = useState(false)
-  const [sprintTime, setSprintTime] = useState(0)
-  const [sprintGoal] = useState(500)
-  const [sprintWords, setSprintWords] = useState(0)
-  const sprintRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const [showSprint, setShowSprint] = useState(false)
+  const [sprint, setSprint] = useState<SprintState | null>(() => readSprint())
+  const [, setTick] = useState(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   // One debounced save for the whole screen. It flushes on unmount, so leaving
@@ -275,16 +711,18 @@ export default function WriterPage() {
         if (items.length > 0 && !activeChapterId) {
           loadChapter(items[items.length - 1]._id)
         }
-      } catch {
-        addToast({ title: 'Failed to load story', variant: 'error' })
+      } catch (err) {
+        addToast({ title: 'Failed to load story', description: errorText(err, ''), variant: 'error' })
       }
     }
     load()
   }, [storyId])
 
-  useEffect(() => () => {
-    if (sprintRef.current) clearInterval(sprintRef.current)
-  }, [])
+  useEffect(() => {
+    if (!sprint?.active || sprint.paused) return
+    const timer = setInterval(() => setTick((value) => value + 1), 1000)
+    return () => clearInterval(timer)
+  }, [sprint?.active, sprint?.paused])
 
   const loadChapter = async (chapterId: string) => {
     if (!storyId) return
@@ -296,17 +734,28 @@ export default function WriterPage() {
       setContent(data.content ?? '')
       setWordCount(data.wordCount ?? 0)
       setSidebarOpen(false)
-    } catch {
-      addToast({ title: 'Failed to load chapter', variant: 'error' })
+    } catch (err) {
+      addToast({ title: 'Failed to load chapter', description: errorText(err, ''), variant: 'error' })
     }
   }
 
   const handleContentChange = (value: string) => {
     setContent(value)
-    const wc = value.trim().split(/\s+/).filter(Boolean).length
-    setWordCount(wc)
-    if (sprintActive) setSprintWords(wc)
+    setWordCount(value.trim().split(/\s+/).filter(Boolean).length)
     autosave.schedule()
+  }
+
+  const clearEditor = () => {
+    setActiveChapterId(null)
+    setTitle('')
+    setContent('')
+    setWordCount(0)
+  }
+
+  const refreshChapters = async () => {
+    if (!storyId) return
+    const { data } = await chaptersApi.list(storyId)
+    setChapters(data.items ?? [])
   }
 
   // Called when user confirms the new-chapter modal
@@ -328,8 +777,8 @@ export default function WriterPage() {
       setSidebarOpen(false)
       addToast({ title: `"${chapterTitle}" created`, variant: 'success' })
       setTimeout(() => textareaRef.current?.focus(), 200)
-    } catch {
-      addToast({ title: 'Failed to create chapter', variant: 'error' })
+    } catch (err) {
+      addToast({ title: 'Failed to create chapter', description: errorText(err, ''), variant: 'error' })
     }
   }
 
@@ -342,11 +791,10 @@ export default function WriterPage() {
       setChapters((prev) =>
         prev.map((c) => c._id === chapterId ? { ...c, title: newTitle } : c)
       )
-      // If it's the active chapter, update the editor title too
       if (chapterId === activeChapterId) setTitle(newTitle)
       addToast({ title: 'Chapter renamed', variant: 'success' })
-    } catch {
-      addToast({ title: 'Failed to rename', variant: 'error' })
+    } catch (err) {
+      addToast({ title: 'Failed to rename', description: errorText(err, ''), variant: 'error' })
     }
   }
 
@@ -354,44 +802,162 @@ export default function WriterPage() {
     if (!storyId || !activeChapterId) return
     await autosave.flush()
     try {
-      await chaptersApi.publish(storyId, activeChapterId)
-      addToast({ title: 'Chapter published!', variant: 'success' })
+      const { data } = await chaptersApi.publish(storyId, activeChapterId)
       setChapters((prev) =>
-        prev.map((c) => c._id === activeChapterId ? { ...c, isPublished: true } : c)
+        prev.map((c) => c._id === activeChapterId
+          ? { ...c, isPublished: data.isPublished, publishedAt: data.publishedAt, scheduledAt: data.scheduledAt }
+          : c)
       )
-    } catch {
-      addToast({ title: 'Failed to publish', variant: 'error' })
+      addToast({ title: 'Chapter published', variant: 'success' })
+    } catch (err) {
+      addToast({ title: 'Not published', description: errorText(err, ''), variant: 'error' })
     }
   }
 
-  const generateAiTags = async () => {
-    if (!content) return
-    setAiLoading(true)
+  const unpublishChapter = async () => {
+    if (!storyId || !activeChapterId) return
     try {
-      const { data } = await aiApi.generateTags(content)
-      addToast({ title: 'AI tags generated!', description: data.tags?.join(', '), variant: 'success' })
-    } catch {
-      addToast({ title: 'AI unavailable', variant: 'error' })
-    } finally {
-      setAiLoading(false)
+      const { data } = await chaptersApi.unpublish(storyId, activeChapterId)
+      setChapters((prev) =>
+        prev.map((c) => c._id === activeChapterId
+          ? { ...c, isPublished: data.isPublished, publishedAt: data.publishedAt, scheduledAt: data.scheduledAt }
+          : c)
+      )
+      addToast({ title: 'Chapter unpublished', variant: 'success' })
+    } catch (err) {
+      addToast({ title: 'Not unpublished', description: errorText(err, ''), variant: 'error' })
     }
   }
 
-  const toggleSprint = () => {
-    if (sprintActive) {
-      setSprintActive(false)
-      if (sprintRef.current) clearInterval(sprintRef.current)
-      addToast({ title: `Sprint done! ${sprintWords} words`, variant: 'success' })
-    } else {
-      setSprintActive(true)
-      setSprintTime(0)
-      setSprintWords(0)
-      sprintRef.current = setInterval(() => setSprintTime((t) => t + 1), 1000)
+  const moveChapter = async (chapterId: string, direction: 'up' | 'down') => {
+    if (!storyId) return
+    await autosave.flush()
+    try {
+      await chaptersApi.reorder(storyId, chapterId, direction)
+      await refreshChapters()
+    } catch (err) {
+      addToast({ title: 'Could not reorder', description: errorText(err, ''), variant: 'error' })
     }
   }
 
-  const fmtTime = (s: number) =>
-    `${Math.floor(s / 60)}:${(s % 60).toString().padStart(2, '0')}`
+  const deleteChapter = async () => {
+    if (!storyId || !deleteTarget) return
+    const target = deleteTarget
+    setDeleteTarget(null)
+    try {
+      await chaptersApi.remove(storyId, target._id)
+      await refreshChapters()
+      if (target._id === activeChapterId) clearEditor()
+      addToast({ title: `"${target.title}" deleted`, variant: 'success' })
+    } catch (err) {
+      addToast({ title: 'Could not delete the chapter', description: errorText(err, ''), variant: 'error' })
+    }
+  }
+
+  const openChapterPanel = async () => {
+    if (!storyId || !activeChapterId) return
+    await autosave.flush()
+    setShowChapterPanel(true)
+    try {
+      const { data } = await chaptersApi.versions(storyId, activeChapterId)
+      setVersions(data.items ?? [])
+    } catch (err) {
+      setVersions([])
+      addToast({ title: 'Could not load versions', description: errorText(err, ''), variant: 'error' })
+    }
+  }
+
+  const scheduleChapter = async (at: string | null) => {
+    if (!storyId || !activeChapterId) return
+    await autosave.flush()
+    try {
+      const { data } = await chaptersApi.schedule(storyId, activeChapterId, at ? new Date(at).toISOString() : null)
+      setChapters((prev) =>
+        prev.map((c) => c._id === activeChapterId
+          ? { ...c, isPublished: data.isPublished, publishedAt: data.publishedAt, scheduledAt: data.scheduledAt }
+          : c)
+      )
+      addToast({
+        title: at ? 'Chapter scheduled' : 'Schedule cleared',
+        variant: 'success'
+      })
+    } catch (err) {
+      addToast({ title: 'Schedule not saved', description: errorText(err, ''), variant: 'error' })
+    }
+  }
+
+  const restoreVersion = async (versionId: string) => {
+    if (!storyId || !activeChapterId) return
+    try {
+      const { data } = await chaptersApi.restoreVersion(storyId, activeChapterId, versionId)
+      setTitle(data.title)
+      setContent(data.content)
+      setWordCount(data.wordCount)
+      await refreshChapters()
+      addToast({ title: 'Version restored', variant: 'success' })
+    } catch (err) {
+      addToast({ title: 'Could not restore that version', description: errorText(err, ''), variant: 'error' })
+    }
+  }
+
+  // ── Sprint ─────────────────────────────────────────────────────────────────
+  const elapsedSeconds = sprint
+    ? Math.max(0, Math.round(
+      sprint.elapsedSeconds + (sprint.runningSince ? (Date.now() - sprint.runningSince) / 1000 : 0)
+    ))
+    : 0
+  const sprintWords = sprint && sprint.chapterId === activeChapterId
+    ? Math.max(0, wordCount - sprint.baselineWords)
+    : 0
+
+  const updateSprint = (next: SprintState | null) => {
+    setSprint(next)
+    writeSprint(next)
+  }
+
+  const startSprint = (goal: number) => {
+    if (!activeChapterId) {
+      addToast({ title: 'Open a chapter before you start a sprint', variant: 'error' })
+      return
+    }
+    updateSprint({
+      chapterId: activeChapterId,
+      active: true,
+      paused: false,
+      elapsedSeconds: 0,
+      runningSince: Date.now(),
+      baselineWords: wordCount,
+      goal
+    })
+  }
+
+  const pauseSprint = () => {
+    if (!sprint) return
+    updateSprint({
+      ...sprint,
+      paused: true,
+      elapsedSeconds,
+      runningSince: null
+    })
+  }
+
+  const resumeSprint = () => {
+    if (!sprint) return
+    updateSprint({ ...sprint, paused: false, runningSince: Date.now() })
+  }
+
+  const stopSprint = () => {
+    if (sprint) {
+      addToast({
+        title: `Sprint finished: ${sprintWords} words in ${fmtTime(elapsedSeconds)}`,
+        variant: 'success'
+      })
+    }
+    updateSprint(null)
+  }
+
+  const fmtTime = (seconds: number) =>
+    `${Math.floor(seconds / 60)}:${Math.floor(seconds % 60).toString().padStart(2, '0')}`
 
   // ── Sidebar ────────────────────────────────────────────────────────────────
   const Sidebar = (
@@ -409,7 +975,8 @@ export default function WriterPage() {
           >
             <Plus className="h-3 w-3" /> Add
           </Button>
-          <button className="sm:hidden ml-1 text-cloudy-400" onClick={() => setSidebarOpen(false)}>
+          <button className="sm:hidden ml-1 text-cloudy-400" aria-label="Close chapter list"
+            onClick={() => setSidebarOpen(false)}>
             <X className="h-5 w-5" />
           </button>
         </div>
@@ -429,9 +996,7 @@ export default function WriterPage() {
             </Button>
           </div>
         ) : (
-          chapters.map((ch) => {
-            const chWordCount = (ch as any).wordCount ?? (ch as any).word_count ?? 0
-            const chPublished = (ch as any).isPublished ?? (ch as any).is_published ?? false
+          chapters.map((ch, index) => {
             const isActive = activeChapterId === ch._id
 
             return (
@@ -444,36 +1009,59 @@ export default function WriterPage() {
                 {/* Chapter button */}
                 <button
                   onClick={() => loadChapter(ch._id)}
-                  className={`flex-1 text-left px-3 py-2.5 text-sm transition-colors ${
+                  className={`flex-1 text-left pl-3 pr-2 py-2.5 text-sm transition-colors ${
                     isActive ? 'text-crail' : 'text-foreground'
                   }`}
                 >
-                  <div className="flex items-center gap-2 pr-6">
+                  <div className="flex items-center gap-2">
                     <span className="flex-1 truncate font-medium">{ch.title}</span>
-                    {chPublished && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-green-400 shrink-0" />
+                    {ch.isPublished && (
+                      <span className="w-1.5 h-1.5 rounded-full bg-green-400 shrink-0" title="Published" />
                     )}
                   </div>
                   <span className="text-[11px] text-cloudy-400 mt-0.5 block">
-                    Ch. {ch.number} · {chWordCount.toLocaleString()} words
+                    Ch. {ch.number} · {ch.wordCount.toLocaleString()} words
+                    {ch.scheduledAt ? ` · scheduled` : ''}
                   </span>
                 </button>
 
-                {/* Rename button — shown on hover or if active */}
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    setRenamingChapterId(ch._id)
-                  }}
-                  className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-cloudy-300 transition-opacity ${
-                    isActive
-                      ? 'opacity-100'
-                      : 'opacity-0 group-hover:opacity-100'
-                  }`}
-                  title="Rename chapter"
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </button>
+                {/* Row actions: reorder, rename, delete */}
+                <div className="flex items-center gap-0.5 pr-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                  <button
+                    onClick={() => moveChapter(ch._id, 'up')}
+                    disabled={index === 0}
+                    className="p-1 rounded text-cloudy-400 disabled:opacity-30"
+                    aria-label={`Move ${ch.title} up`}
+                    title="Move up"
+                  >
+                    <ArrowUp className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onClick={() => moveChapter(ch._id, 'down')}
+                    disabled={index === chapters.length - 1}
+                    className="p-1 rounded text-cloudy-400 disabled:opacity-30"
+                    aria-label={`Move ${ch.title} down`}
+                    title="Move down"
+                  >
+                    <ArrowDown className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onClick={() => setRenamingChapterId(ch._id)}
+                    className="p-1 rounded text-cloudy-400"
+                    aria-label={`Rename ${ch.title}`}
+                    title="Rename"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    onClick={() => setDeleteTarget(ch)}
+                    className="p-1 rounded text-cloudy-400 hover:text-red-600"
+                    aria-label={`Delete ${ch.title}`}
+                    title="Delete"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             )
           })
@@ -500,6 +1088,49 @@ export default function WriterPage() {
             onCancel={() => setRenamingChapterId(null)}
           />
         )}
+        {showStorySettings && story && (
+          <StorySettingsModal
+            story={story}
+            onSaved={setStory}
+            onClose={() => setShowStorySettings(false)}
+          />
+        )}
+        {showChapterPanel && activeChapter && (
+          <ChapterPanel
+            chapter={activeChapter}
+            versions={versions}
+            onPublish={publishChapter}
+            onUnpublish={unpublishChapter}
+            onSchedule={scheduleChapter}
+            onRestore={restoreVersion}
+            onClose={() => setShowChapterPanel(false)}
+          />
+        )}
+        {showAssist && storyId && activeChapterId && (
+          <AssistModal
+            storyId={storyId}
+            chapterId={activeChapterId}
+            content={content}
+            onStorySaved={setStory}
+            onClose={() => setShowAssist(false)}
+          />
+        )}
+        {deleteTarget && (
+          <Modal title="Delete chapter" onClose={() => setDeleteTarget(null)}>
+            <p className="text-sm text-cloudy-600">
+              Delete “{deleteTarget.title}”? Its text and version history are removed for good.
+              The other chapters are renumbered.
+            </p>
+            <div className="flex gap-2 mt-5">
+              <Button variant="outline" className="flex-1" onClick={() => setDeleteTarget(null)}>
+                Cancel
+              </Button>
+              <Button variant="destructive" className="flex-1 gap-1" onClick={deleteChapter}>
+                <Trash2 className="h-4 w-4" /> Delete
+              </Button>
+            </div>
+          </Modal>
+        )}
       </AnimatePresence>
 
       {/* ── Toolbar ── */}
@@ -515,6 +1146,7 @@ export default function WriterPage() {
         {storyId && (
           <Button size="icon" variant="ghost"
             className="sm:hidden h-8 w-8 shrink-0"
+            aria-label="Open chapter list"
             onClick={() => setSidebarOpen(true)}>
             <PanelLeft className="h-4 w-4" />
           </Button>
@@ -522,38 +1154,104 @@ export default function WriterPage() {
 
         <div className="flex-1 min-w-0 text-center">
           {storyId && activeChapterId && (
-            <span className="text-xs text-cloudy-400 truncate hidden sm:inline">
+            <span className={`text-xs truncate hidden sm:inline ${autosave.status === 'error' ? 'text-red-600' : 'text-cloudy-400'}`}>
               {saveLabel}
             </span>
           )}
         </div>
 
-        {sprintActive && (
-          <motion.div initial={{ scale: 0 }} animate={{ scale: 1 }}
-            className="flex items-center gap-1.5 bg-crail-50 border border-crail-100 rounded-full px-2.5 py-1 shrink-0">
-            <Timer className="h-3 w-3 text-crail" />
-            <span className="text-xs font-mono text-crail">{fmtTime(sprintTime)}</span>
-            <span className="text-xs text-cloudy-400">{sprintWords}/{sprintGoal}</span>
-          </motion.div>
-        )}
+        {/* Sprint */}
+        <div className="relative shrink-0">
+          <Button size="sm" variant={sprint?.active ? 'default' : 'ghost'} className="gap-1"
+            aria-expanded={showSprint}
+            onClick={() => setShowSprint((open) => !open)}>
+            <Timer className="h-4 w-4" />
+            <span className="hidden sm:inline">
+              {sprint?.active ? fmtTime(elapsedSeconds) : 'Sprint'}
+            </span>
+          </Button>
 
-        <Button size="sm" variant="ghost" className="gap-1 shrink-0" onClick={toggleSprint}>
-          <Timer className="h-4 w-4" />
-          <span className="hidden sm:inline">{sprintActive ? 'Stop' : 'Sprint'}</span>
-        </Button>
+          <AnimatePresence>
+            {showSprint && (
+              <motion.div
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                className="absolute right-0 top-11 z-40 w-64 p-3 bg-white border border-cloudy-200 rounded-xl shadow-paper-lg"
+              >
+                {sprint?.active ? (
+                  <>
+                    <div className="flex items-center justify-between text-sm">
+                      <span className="font-mono">{fmtTime(elapsedSeconds)}</span>
+                      <span className={sprintWords >= sprint.goal ? 'text-green-600 font-semibold' : 'text-crail font-semibold'}>
+                        {sprintWords} / {sprint.goal}
+                      </span>
+                    </div>
+                    <div className="h-1.5 bg-cloudy-100 rounded-full overflow-hidden mt-2">
+                      <div className="h-full bg-crail"
+                        style={{ width: `${Math.min(100, (sprintWords / Math.max(1, sprint.goal)) * 100)}%` }} />
+                    </div>
+                    {sprint.chapterId !== activeChapterId && (
+                      <p className="text-xs text-cloudy-400 mt-2">
+                        This sprint started on another chapter, so the word count pauses here.
+                      </p>
+                    )}
+                    <div className="flex gap-2 mt-3">
+                      <Button size="sm" variant="outline" className="flex-1 gap-1"
+                        onClick={sprint.paused ? resumeSprint : pauseSprint}>
+                        {sprint.paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                        {sprint.paused ? 'Resume' : 'Pause'}
+                      </Button>
+                      <Button size="sm" className="flex-1" onClick={stopSprint}>Stop</Button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <p className="text-sm font-medium mb-2">Start a sprint</p>
+                    <p className="text-xs text-cloudy-400 mb-3">
+                      Word count starts from now, so only new words count.
+                    </p>
+                    <div className="flex gap-2">
+                      {SPRINT_GOALS.map((goal) => (
+                        <Button key={goal} size="sm" variant="outline" className="flex-1"
+                          onClick={() => { startSprint(goal); setShowSprint(false) }}>
+                          {goal}
+                        </Button>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
 
-        {storyId && (
+        {/* Writing assist */}
+        {storyId && activeChapterId && (
           <Button size="sm" variant="ghost" className="gap-1 shrink-0"
-            onClick={generateAiTags} disabled={aiLoading || !content}>
+            onClick={() => setShowAssist(true)} disabled={!content.trim()}>
             <Sparkles className="h-4 w-4" />
-            <span className="hidden sm:inline">AI</span>
+            <span className="hidden sm:inline">Assist</span>
           </Button>
         )}
 
+        {/* Story settings */}
+        {storyId && story && (
+          <Button size="sm" variant="ghost" className="gap-1 shrink-0"
+            aria-label="Story settings"
+            onClick={() => setShowStorySettings(true)}>
+            <Settings2 className="h-4 w-4" />
+            <span className="hidden sm:inline">Story</span>
+          </Button>
+        )}
+
+        {/* Publish / unpublish */}
         {activeChapterId && (
-          <Button size="sm" onClick={publishChapter} className="gap-1 shrink-0">
-            <Eye className="h-4 w-4" />
-            <span className="hidden sm:inline">Publish</span>
+          <Button size="sm" className="gap-1 shrink-0"
+            variant={activeChapter?.isPublished ? 'outline' : 'default'}
+            onClick={activeChapter?.isPublished ? unpublishChapter : publishChapter}>
+            {activeChapter?.isPublished ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            <span className="hidden sm:inline">{activeChapter?.isPublished ? 'Unpublish' : 'Publish'}</span>
           </Button>
         )}
       </div>
@@ -621,30 +1319,45 @@ export default function WriterPage() {
 
           {storyId && activeChapterId && (
             <>
-              {/* Title bar — inline editing with pencil icon */}
+              {/* Title bar — inline editing with rename and publishing controls */}
               <div className="px-4 md:px-8 pt-5 pb-2 bg-pampas">
                 <div className="flex items-center gap-2 mb-1">
                   <input
                     value={title}
                     onChange={(e) => { setTitle(e.target.value); autosave.schedule() }}
                     placeholder="Chapter title…"
+                    aria-label="Chapter title"
                     className="flex-1 text-xl font-serif font-semibold bg-transparent border-0 outline-none text-foreground placeholder:text-cloudy-300"
                   />
                   <button
                     onClick={() => setRenamingChapterId(activeChapterId)}
                     className="text-cloudy-300 p-1 rounded-lg shrink-0"
+                    aria-label="Rename chapter"
                     title="Rename chapter"
                   >
                     <Pencil className="h-4 w-4" />
                   </button>
+                  <button
+                    onClick={openChapterPanel}
+                    className="text-cloudy-300 p-1 rounded-lg shrink-0"
+                    aria-label="Publishing and versions"
+                    title="Publishing and versions"
+                  >
+                    <History className="h-4 w-4" />
+                  </button>
                 </div>
                 <div className="flex items-center gap-4 text-xs text-cloudy-400 font-mono">
                   <span>{wordCount.toLocaleString()} words</span>
-                  {sprintActive && (
-                    <span className={sprintWords >= sprintGoal
+                  {activeChapter?.scheduledAt && (
+                    <span className="text-amber-600">
+                      Scheduled for {new Date(activeChapter.scheduledAt).toLocaleString()}
+                    </span>
+                  )}
+                  {sprint?.active && (
+                    <span className={sprintWords >= sprint.goal
                       ? 'text-green-600 font-semibold'
                       : 'text-crail font-semibold'}>
-                      Sprint: {sprintWords}/{sprintGoal}
+                      Sprint: {sprintWords}/{sprint.goal}
                     </span>
                   )}
                   <span className={`ml-auto ${autosave.status === 'error' ? 'text-red-600' : ''}`}>
@@ -688,7 +1401,7 @@ export default function WriterPage() {
                         el.selectionEnd = start + normalized.length
                       })
                     }}
-                    placeholder={`Begin "${title || `Chapter ${chapters.find(c => c._id === activeChapterId)?.number ?? 1}`}" here…\n\nUse double line breaks to separate paragraphs.`}
+                    placeholder={`Begin "${title || `Chapter ${activeChapter?.number ?? 1}`}" here…\n\nUse double line breaks to separate paragraphs.`}
                     className="w-full min-h-[calc(100vh-220px)] p-6 md:p-10 font-serif text-base resize-none border-0 bg-transparent focus:outline-none text-foreground placeholder:text-cloudy-200"
                     style={{ lineHeight: 1.9 }}
                   />

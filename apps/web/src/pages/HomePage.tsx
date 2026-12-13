@@ -8,7 +8,7 @@ import StoryCardSkeleton from "@/components/discovery/StoryCardSkeleton";
 import StoryRow from "@/components/discovery/StoryRow";
 import { storiesApi } from "@/lib/api";
 import { useAuthStore } from "@/store/authStore";
-import type { StoryListItem } from "@/types";
+import type { ContinueReadingItem, StoryListItem } from "@/types";
 
 function SectionEmptyState({ title, description, ctaLabel, ctaHref }: {
   title: string
@@ -31,6 +31,7 @@ export default function HomePage() {
   const { isAuthenticated, user } = useAuthStore();
   const [featured, setFeatured] = useState<StoryListItem[]>([]);
   const [trending, setTrending] = useState<StoryListItem[]>([]);
+  const [continueReading, setContinueReading] = useState<ContinueReadingItem[]>([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -50,6 +51,19 @@ export default function HomePage() {
     };
     load();
   }, []);
+
+  // The shelf under "Welcome back" is real progress, not a promise.
+  useEffect(() => {
+    if (!isAuthenticated) {
+      setContinueReading([]);
+      return;
+    }
+    let cancelled = false;
+    storiesApi.continueReading()
+      .then(({ data }) => { if (!cancelled) setContinueReading(data.items ?? []); })
+      .catch(() => { if (!cancelled) setContinueReading([]); });
+    return () => { cancelled = true; };
+  }, [isAuthenticated, user?._id]);
 
   return (
     <div className="pb-24 md:pb-8">
@@ -94,10 +108,43 @@ export default function HomePage() {
             Welcome back,{" "}
             <span className="text-crail">{user.displayName.split(" ")[0]}</span>
           </h2>
-          <p className="text-cloudy-500 text-sm mt-1">
-            Continue where you left off
-          </p>
+          {continueReading.length > 0 && (
+            <p className="text-cloudy-500 text-sm mt-1">Continue where you left off</p>
+          )}
         </div>
+      )}
+
+      {/* Continue reading shelf */}
+      {isAuthenticated && continueReading.length > 0 && (
+        <section className="px-4 mt-3">
+          <div className="flex gap-3 overflow-x-auto scrollbar-hide pb-1">
+            {continueReading.map((item) => (
+              <Link
+                key={item.story._id}
+                to={`/read/${item.story._id}/${item.chapterId}`}
+                className="flex gap-3 w-72 shrink-0 p-3 rounded-xl bg-white border border-cloudy-200 hover:border-crail-200 transition-colors"
+              >
+                <div className="w-12 h-16 shrink-0 rounded-md overflow-hidden bg-crail-50">
+                  {item.story.coverImage && (
+                    <img src={item.story.coverImage} alt="" className="w-full h-full object-cover" />
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-medium truncate">{item.story.title}</p>
+                  <p className="text-xs text-cloudy-400 truncate">
+                    Ch. {item.chapterNumber} · {item.chapterTitle}
+                  </p>
+                  <div className="h-1.5 bg-cloudy-100 rounded-full overflow-hidden mt-2">
+                    <div className="h-full bg-crail" style={{ width: `${item.percent}%` }} />
+                  </div>
+                  <p className="text-[11px] text-cloudy-500 mt-1.5">
+                    {item.percent}% of the story · page {item.pageNumber} ({item.pagePercent}% of chapter)
+                  </p>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* Featured */}

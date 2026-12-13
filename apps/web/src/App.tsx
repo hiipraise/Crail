@@ -18,7 +18,11 @@ import NotFoundPage from '@/pages/NotFoundPage'
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated } = useAuthStore()
-  return isAuthenticated ? <>{children}</> : <Navigate to="/login" replace />
+  const location = useLocation()
+  if (isAuthenticated) return <>{children}</>
+  // Remember the page the reader wanted, so sign-in lands there.
+  const next = `${location.pathname}${location.search}`
+  return <Navigate to={`/login?next=${encodeURIComponent(next)}`} replace />
 }
 
 // AnimatePresence in framer-motion v11 requires a key on children via useLocation

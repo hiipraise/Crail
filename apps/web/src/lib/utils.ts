@@ -92,6 +92,45 @@ export function getPageContent(content: string, page: number, charsPerPage = 280
   return pages[index].join('\n\n')
 }
 
+/**
+ * Page budget for the current text size. 16px text at 1.8 line spacing fits
+ * about 2800 characters; larger text or wider lines fit fewer.
+ */
+export function charsPerPage(fontSize: number, zoom: number, lineSpacing: number, base = 2800): number {
+  const effective = Math.min(40, Math.max(8, fontSize * zoom))
+  const spacing = Math.max(1.2, lineSpacing)
+  const fitted = base * Math.pow(16 / effective, 2) * (1.8 / spacing)
+  return Math.max(600, Math.min(6000, Math.round(fitted)))
+}
+
+/** Paragraph index where each page starts. Whole pages only, so this is exact. */
+export function pageStartIndexes(pages: string[][]): number[] {
+  const starts: number[] = []
+  let running = 0
+  for (const page of pages) {
+    starts.push(running)
+    running += page.length
+  }
+  return starts
+}
+
+/** The page that holds a given paragraph. */
+export function pageForIndex(pages: string[][], index: number): number {
+  const starts = pageStartIndexes(pages)
+  let page = 1
+  for (let position = 0; position < starts.length; position += 1) {
+    if (starts[position] <= index) page = position + 1
+    else break
+  }
+  return page
+}
+
+/** Only local paths, so `?next=` can never send a reader off-site. */
+export function safeRedirect(value: string | null | undefined): string {
+  if (!value || !value.startsWith('/') || value.startsWith('//')) return '/'
+  return value
+}
+
 export function debounce<T extends (...args: any[]) => void>(fn: T, ms: number) {
   let timer: ReturnType<typeof setTimeout>
   return (...args: Parameters<T>) => {

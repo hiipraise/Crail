@@ -1,27 +1,35 @@
 import { useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { Eye, EyeOff, ArrowLeft } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useAuthStore } from '@/store/authStore'
+import { safeRedirect } from '@/lib/utils'
 
 export default function LoginPage() {
   const navigate = useNavigate()
-  const { login, isLoading, error, clearError } = useAuthStore()
+  const [searchParams] = useSearchParams()
+  const { login, isLoading, error, clearError, isAuthenticated } = useAuthStore()
   const [identifier, setIdentifier] = useState('')
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
+
+  const next = safeRedirect(searchParams.get('next'))
+  const registerHref = next === '/' ? '/register' : `/register?next=${encodeURIComponent(next)}`
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     clearError()
     try {
       await login(identifier, password)
-      navigate('/', { replace: true })
+      navigate(next, { replace: true })
     } catch { /* error handled in store */ }
   }
+
+  // A signed-in reader has no business on the sign-in screen.
+  if (isAuthenticated) return <Navigate to={next} replace />
 
   return (
     <div className="min-h-screen bg-pampas flex flex-col">
@@ -115,7 +123,7 @@ export default function LoginPage() {
 
           <p className="text-center text-sm text-cloudy-500 mt-6">
             Don't have an account?{' '}
-            <Link to="/register" className="text-crail font-medium">Join Crail</Link>
+            <Link to={registerHref} className="text-crail font-medium">Join Crail</Link>
           </p>
         </motion.div>
       </div>

@@ -69,7 +69,7 @@ export default function StoryPage() {
 
   const handleLike = async () => {
     if (!isAuthenticated) {
-      navigate("/login");
+      navigate(`/login?next=${encodeURIComponent(`/story/${storyId ?? ""}`)}`);
       return;
     }
     if (!story) return;
@@ -88,7 +88,7 @@ export default function StoryPage() {
 
   const handleBookmark = async () => {
     if (!isAuthenticated) {
-      navigate("/login");
+      navigate(`/login?next=${encodeURIComponent(`/story/${storyId ?? ""}`)}`);
       return;
     }
     if (!story) return;
@@ -115,13 +115,18 @@ export default function StoryPage() {
   if (missing || !story) return <StoryNotFound />;
 
   const isAuthor = user && story.author && user._id === story.author._id;
-  // Author sees all chapters; readers only see published ones
+  // A scheduled chapter is live only once its time has arrived.
+  const isLiveChapter = (chapter: ChapterListItem) =>
+    chapter.isPublished &&
+    (!chapter.scheduledAt || Date.parse(chapter.scheduledAt) <= Date.now());
+
+  // Author sees all chapters; readers only see live ones.
   const visibleChapters = isAuthor
     ? chapters
-    : chapters.filter((c) => c.isPublished);
+    : chapters.filter(isLiveChapter);
 
   const firstChapter =
-    visibleChapters.find((c) => c.isPublished) ??
+    visibleChapters.find(isLiveChapter) ??
     (isAuthor ? visibleChapters[0] : null);
 
   return (

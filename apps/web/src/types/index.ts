@@ -111,11 +111,26 @@ export interface ReadingProgress {
   chapterId: string
   chapterNumber: number
   pageNumber: number
+  /** Pages in this chapter at the reader's text size, so percent stays exact. */
+  chapterPages?: number
   progress: number
   lastReadAt: string
   bookmarks: Bookmark[]
   notes: ReaderNote[]
   highlights: Highlight[]
+}
+
+export interface ContinueReadingItem {
+  story: StoryListItem
+  chapterId: string
+  chapterTitle: string
+  chapterNumber: number
+  pageNumber: number
+  /** How far through the current chapter, in percent. */
+  pagePercent: number
+  /** How far through the whole story, in percent. */
+  percent: number
+  lastReadAt: string
 }
 
 export interface Bookmark {

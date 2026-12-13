@@ -1,4 +1,4 @@
-import type { Chapter, Comment, ReadingProgress, Story, User } from '@/types'
+import type { Chapter, Comment, ReadingProgress, Story, User, Version } from '@/types'
 import { demoChapters, demoComments, demoStories, demoUsers } from '@/lib/mockData'
 
 // ─── The one local data store ────────────────────────────────────────────────
@@ -6,7 +6,7 @@ import { demoChapters, demoComments, demoStories, demoUsers } from '@/lib/mockDa
 // `version` field. Nothing else may read `crail-auth`; use the accessors below.
 
 export const STATE_KEY = 'crail_frontend_state'
-export const STATE_VERSION = 3
+export const STATE_VERSION = 4
 export const GUEST_USER_ID = 'guest'
 const AUTH_KEY = 'crail-auth'
 const LEGACY_STATE_KEYS = ['crail_frontend_state_v2']
@@ -31,6 +31,8 @@ export interface ClientState {
   bookmarked: Record<string, string[]>
   /** userId -> salted password hash. Demo mode only, never sent anywhere. */
   credentials: Record<string, Credential>
+  /** chapterId -> snapshots taken at publish time, oldest first. */
+  versions: Record<string, Version[]>
 }
 
 export type WriteResult =
@@ -52,7 +54,8 @@ function seedState(): ClientState {
     progress: {},
     liked: {},
     bookmarked: {},
-    credentials: {}
+    credentials: {},
+    versions: {}
   }
 }
 
@@ -114,7 +117,21 @@ function migrate(raw: unknown): ClientState {
       progress: data.progress ?? {},
       liked: data.liked ?? {},
       bookmarked: data.bookmarked ?? {},
-      credentials: data.credentials ?? {}
+      credentials: data.credentials ?? {},
+      versions: data.versions ?? {}
+    }
+  }
+
+  // v3 has the same shape as v4, without the per-chapter version snapshots.
+  if (data.version === 3) {
+    return {
+      ...base,
+      ...data,
+      progress: data.progress ?? {},
+      liked: data.liked ?? {},
+      bookmarked: data.bookmarked ?? {},
+      credentials: data.credentials ?? {},
+      versions: {}
     }
   }
 
@@ -131,7 +148,8 @@ function migrate(raw: unknown): ClientState {
     progress: {},
     liked: {},
     bookmarked: {},
-    credentials: {}
+    credentials: {},
+    versions: {}
   }
 
   const legacyProgress = data.progress as Record<string, ReadingProgress> | undefined
@@ -233,4 +251,46 @@ export function saveUserRecord(user: User): WriteResult {
   if (index >= 0) state.users[index] = { ...state.users[index], ...user }
   else state.users = [user, ...state.users]
   return writeState(state)
+}
+
+// ─── Writing sprint ──────────────────────────────────────────────────────────
+// A sprint is timing, not content, so it has its own small key. It still lives
+// here because this module is the only place that touches localStorage.
+
+export const SPRINT_KEY = 'crail_sprint'
+
+export interface SprintState {
+  /** The chapter the sprint started on, so another chapter cannot skew it. */
+  chapterId: string | null
+  active: boolean
+  paused: boolean
+  /** Seconds counted before the current run started. */
+  elapsedSeconds: number
+  /** Epoch ms when the current run started, or null while paused. */
+  runningSince: number | null
+  /** Word count at the moment the sprint started. */
+  baselineWords: number
+  goal: number
+}
+
+export function readSprint(): SprintState | null {
+  try {
+    const raw = localStorage.getItem(SPRINT_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as SprintState
+    if (!parsed || typeof parsed !== 'object' || !parsed.active) return null
+    return parsed
+  } catch {
+    // A corrupt sprint record must not stop the editor from opening.
+    return null
+  }
+}
+
+export function writeSprint(sprint: SprintState | null): void {
+  try {
+    if (sprint) localStorage.setItem(SPRINT_KEY, JSON.stringify(sprint))
+    else localStorage.removeItem(SPRINT_KEY)
+  } catch {
+    // Sprint timing is a convenience; blocked storage must not break writing.
+  }
 }

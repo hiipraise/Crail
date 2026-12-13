@@ -18,7 +18,16 @@ Done and checked in the browser:
 - **B1.8** — unknown username is a "User not found" state, drafts are hidden from other readers.
 - **B1.9** — one view per story per session, so trending moves.
 
-Next: B2.2 (paragraph-aware pagination already in; zoom re-pagination and keyboard/swipe left), B2.10 (auth `?next=`), then Sprint 3.
+- **B2.2 (rest)** — the page budget now follows font size, zoom and line spacing, so a page is a page at every zoom; a font or zoom change re-flows the text and stays on the page that holds the paragraph you were reading. Progress records the real page count at that text size, and a page position is only written after the chapter is measured, so a reload no longer overwrites it. Arrow keys turn pages and move to the next/previous chapter at the ends; a horizontal swipe turns pages on touch screens.
+- **B2.10** — protected routes send `/login?next=<path>`; sign-in and register return to that path, `next` is limited to local paths, and signed-in readers are bounced from `/login` and `/register`.
+- **B2.4** — publish needs a title and at least 20 words; unpublish, delete with confirm and renumbering, move up/down, and scheduled publishing that the reader honours are in (a future chapter is hidden from the story page and the reader refuses it until its time). Each publish stores a snapshot; the chapter panel lists them and can restore one.
+- **B2.5** — a Story settings panel edits title, description, genres, tags, language, rating, status and cover through `storiesApi.update`; only the fields it sends change.
+- **B2.6** — the sparkle button is a real Assist panel: suggested tags are saved to the story, and the recap is saved as the chapter author note (shown to readers on page 1). The panel says the text is generated locally.
+- **B2.7** — a sprint records the word count at its start and counts only new words, has pause/resume, a 250/500/1000 goal, and survives navigation through `crail_sprint`.
+- **B2.13** — the signed-in home has a real continue-reading shelf (cover, chapter, story and chapter percent, resume link); the line only shows when there is something to continue.
+- **B2.8** — checked: every advertised sort (`trending`, `featured`, `popular`, `newest`, `completed`) is wired in `listStories`, and the explore debounce lives in a ref.
+
+Next: Sprint 4 — B2.3 (comments UI), B2.9 (library actions), B2.11 (settings), B2.12 (follow), then B3.1 tests.
 
 ---
 
