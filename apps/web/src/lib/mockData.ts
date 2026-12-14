@@ -133,11 +133,35 @@ export const demoStories = storySeeds
 
 export const demoComments: Comment[] = [
   {
-    _id: 'comment-1', storyId: 'story-ember-archive', chapterId: 'story-ember-archive-ch-1', author: demoUsersSeed[1],
+    _id: 'comment-1', storyId: 'story-ember-archive', chapterId: 'story-ember-archive-ch-1',
+    author: demoUsersSeed[1],
     content: 'The atmosphere in the archive scene is gorgeous. I could hear the bell.', likeCount: 42,
     createdAt: '2026-05-21T10:00:00.000Z', updatedAt: '2026-05-21T10:00:00.000Z'
+  },
+  {
+    _id: 'comment-2', storyId: 'story-ember-archive', chapterId: 'story-ember-archive-ch-1',
+    author: demoUsersSeed[2],
+    content: 'The librarian knows more than she says. I am sure of it.', likeCount: 12,
+    createdAt: '2026-05-22T09:15:00.000Z', updatedAt: '2026-05-22T09:15:00.000Z'
+  },
+  {
+    _id: 'comment-3', storyId: 'story-ember-archive', chapterId: 'story-ember-archive-ch-1',
+    parentId: 'comment-2', author: demoUsersSeed[1],
+    content: 'Same. The line about the second key is doing a lot of work.', likeCount: 4,
+    createdAt: '2026-05-22T11:40:00.000Z', updatedAt: '2026-05-22T11:40:00.000Z'
+  },
+  {
+    _id: 'comment-4', storyId: 'story-ember-archive',
+    author: demoUsersSeed[2],
+    content: 'Story-level note: the cover fits the mood perfectly.', likeCount: 7,
+    createdAt: '2026-05-23T08:00:00.000Z', updatedAt: '2026-05-23T08:00:00.000Z'
   }
 ]
+
+// Counts must match the comments that actually exist, like the word counts.
+for (const story of storySeeds) {
+  story.commentCount = demoComments.filter((comment) => comment.storyId === story._id).length
+}
 
 export function toListItem(story: Story): StoryListItem {
   return {

@@ -709,32 +709,120 @@ export const progressApi = {
 // ─── Comments ────────────────────────────────────────────────────────────────
 
 export const commentsApi = {
+  /** Top-level comments, newest first, with one level of replies (oldest first). */
   list: async (storyId: string, chapterId?: string) => {
     const state = readState()
-    const items: Comment[] = state.comments.filter(
-      (comment) => comment.storyId === storyId && (!chapterId || comment.chapterId === chapterId)
+    const userId = activeUserId()
+    const liked = new Set(state.commentLikes[userId] ?? [])
+    const mine = (comment: Comment): Comment => ({ ...comment, likedByMe: liked.has(comment._id) })
+
+    const scoped = state.comments.filter(
+      (comment) =>
+        comment.storyId === storyId &&
+        (chapterId ? comment.chapterId === chapterId : true)
     )
+    const replies = new Map<string, Comment[]>()
+    for (const comment of scoped) {
+      if (!comment.parentId) continue
+      const bucket = replies.get(comment.parentId) ?? []
+      bucket.push(mine(comment))
+      replies.set(comment.parentId, bucket)
+    }
+
+    const items = scoped
+      .filter((comment) => !comment.parentId)
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+      .map((comment) => ({
+        ...mine(comment),
+        replies: (replies.get(comment._id) ?? []).sort(
+          (a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)
+        )
+      }))
+
     return response({ items })
   },
-  create: async (storyId: string, data: { content?: string; chapterId?: string }) => {
+  create: async (
+    storyId: string,
+    data: { content?: string; chapterId?: string; parentId?: string }
+  ) => {
+    requireSessionAuth()
+    const content = (data.content ?? '').trim()
+    if (!content) throw new Error('Write something before you post.')
+    if (content.length > 2000) throw new Error('A comment can hold up to 2000 characters.')
+
     const state = readState()
+    const story = findStory(state, storyId)
+    if (!story) throw new Error('Story not found')
+
+    // Replies stay one level deep: a reply is always attached to a root comment.
+    let parentId: string | undefined
+    if (data.parentId) {
+      const parent = state.comments.find((comment) => comment._id === data.parentId)
+      if (!parent || parent.storyId !== story._id) throw new Error('That comment is gone.')
+      parentId = parent.parentId ?? parent._id
+    }
+
     const now = new Date().toISOString()
+    const author = currentAuthor(state)
     const comment: Comment = {
       _id: `comment-${crypto.randomUUID()}`,
-      storyId,
+      storyId: story._id,
       chapterId: data.chapterId,
-      author: currentAuthor(state),
-      content: data.content ?? '',
+      parentId,
+      author: {
+        _id: author._id,
+        username: author.username,
+        displayName: author.displayName,
+        avatar: author.avatar
+      },
+      content,
       likeCount: 0,
       createdAt: now,
       updatedAt: now
     }
     state.comments.push(comment)
+    story.commentCount = (story.commentCount ?? 0) + 1
     commit(state)
     return response(comment)
   },
-  like: async () => response({ ok: true }),
-  delete: async () => response({ ok: true })
+  like: async (commentId: string) => {
+    requireSessionAuth()
+    const state = readState()
+    const comment = state.comments.find((entry) => entry._id === commentId)
+    if (!comment) throw new Error('That comment is gone.')
+
+    const userId = activeUserId()
+    const mine = state.commentLikes[userId] ?? []
+    const liked = !mine.includes(commentId)
+    state.commentLikes[userId] = liked
+      ? [...mine, commentId]
+      : mine.filter((id) => id !== commentId)
+    comment.likeCount = Math.max(0, comment.likeCount + (liked ? 1 : -1))
+    commit(state)
+    return response({ liked, likeCount: comment.likeCount })
+  },
+  /** Removes the comment, its replies, and keeps the story count honest. */
+  delete: async (commentId: string) => {
+    requireSessionAuth()
+    const state = readState()
+    const comment = state.comments.find((entry) => entry._id === commentId)
+    if (!comment) throw new Error('That comment is gone.')
+    if (comment.author._id !== getSessionUserId()) {
+      throw new Error('You can only delete your own comments.')
+    }
+
+    const removed = state.comments.filter(
+      (entry) => entry._id === commentId || entry.parentId === commentId
+    )
+    const removedIds = new Set(removed.map((entry) => entry._id))
+    state.comments = state.comments.filter((entry) => !removedIds.has(entry._id))
+
+    const story = state.stories.find((entry) => entry._id === comment.storyId)
+    if (story) story.commentCount = Math.max(0, (story.commentCount ?? 0) - removed.length)
+
+    commit(state)
+    return response({ removed: removed.length })
+  }
 }
 
 // ─── Simulated writing assist (no network, no key) ───────────────────────────

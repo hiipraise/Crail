@@ -26,8 +26,10 @@ Done and checked in the browser:
 - **B2.7** — a sprint records the word count at its start and counts only new words, has pause/resume, a 250/500/1000 goal, and survives navigation through `crail_sprint`.
 - **B2.13** — the signed-in home has a real continue-reading shelf (cover, chapter, story and chapter percent, resume link); the line only shows when there is something to continue.
 - **B2.8** — checked: every advertised sort (`trending`, `featured`, `popular`, `newest`, `completed`) is wired in `listStories`, and the explore debounce lives in a ref.
+- **B2.6 follow-up** — the assist panel now adds suggested tags to the story's tags instead of replacing them. It shows the tags already on the story, marks a suggestion that is already there, and a chip can be removed before saving. Verified: 3 existing tags + 3 suggestions saved as 6 tags and stayed after reload.
+- **B2.3** — comments are live. `commentsApi` lists top-level comments newest first with one level of replies and a per-reader like flag, creates (signed-in only, non-empty, 2000 character limit), toggles a like, and deletes a comment with its replies. A new `components/Comments.tsx` thread does list, post, reply, like and delete-own with optimistic updates, an empty state, a load error with retry and a sign-in prompt. It is on the story page and at the end of every chapter in the reader. `commentCount` is updated on create and delete, and both pages show the same number. Seed comment counts now match the seeded comments. Verified in the browser: post, reply, like, delete (also removed the reply), count moved 4 → 5 → 6 → 4, and a reload kept every comment. `STATE_VERSION` is 5, with a v4 migration branch that adds the per-user comment likes.
 
-Next: Sprint 4 — B2.3 (comments UI), B2.9 (library actions), B2.11 (settings), B2.12 (follow), then B3.1 tests.
+Next: Sprint 4 — B2.9 (library actions), B2.11 (settings), B2.12 (follow), then B3.1 tests.
 
 ---
 

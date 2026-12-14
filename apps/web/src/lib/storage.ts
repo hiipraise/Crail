@@ -6,7 +6,7 @@ import { demoChapters, demoComments, demoStories, demoUsers } from '@/lib/mockDa
 // `version` field. Nothing else may read `crail-auth`; use the accessors below.
 
 export const STATE_KEY = 'crail_frontend_state'
-export const STATE_VERSION = 4
+export const STATE_VERSION = 5
 export const GUEST_USER_ID = 'guest'
 const AUTH_KEY = 'crail-auth'
 const LEGACY_STATE_KEYS = ['crail_frontend_state_v2']
@@ -29,6 +29,8 @@ export interface ClientState {
   liked: Record<string, string[]>
   /** userId -> story ids */
   bookmarked: Record<string, string[]>
+  /** userId -> comment ids this reader liked */
+  commentLikes: Record<string, string[]>
   /** userId -> salted password hash. Demo mode only, never sent anywhere. */
   credentials: Record<string, Credential>
   /** chapterId -> snapshots taken at publish time, oldest first. */
@@ -54,6 +56,7 @@ function seedState(): ClientState {
     progress: {},
     liked: {},
     bookmarked: {},
+    commentLikes: {},
     credentials: {},
     versions: {}
   }
@@ -117,6 +120,21 @@ function migrate(raw: unknown): ClientState {
       progress: data.progress ?? {},
       liked: data.liked ?? {},
       bookmarked: data.bookmarked ?? {},
+      commentLikes: data.commentLikes ?? {},
+      credentials: data.credentials ?? {},
+      versions: data.versions ?? {}
+    }
+  }
+
+  // v4 has the same shape as v5, without per-user comment likes.
+  if (data.version === 4) {
+    return {
+      ...base,
+      ...data,
+      progress: data.progress ?? {},
+      liked: data.liked ?? {},
+      bookmarked: data.bookmarked ?? {},
+      commentLikes: {},
       credentials: data.credentials ?? {},
       versions: data.versions ?? {}
     }
@@ -130,6 +148,7 @@ function migrate(raw: unknown): ClientState {
       progress: data.progress ?? {},
       liked: data.liked ?? {},
       bookmarked: data.bookmarked ?? {},
+      commentLikes: {},
       credentials: data.credentials ?? {},
       versions: {}
     }
@@ -148,6 +167,7 @@ function migrate(raw: unknown): ClientState {
     progress: {},
     liked: {},
     bookmarked: {},
+    commentLikes: {},
     credentials: {},
     versions: {}
   }

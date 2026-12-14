@@ -170,6 +170,8 @@ export interface Comment {
   author: Pick<User, '_id' | 'username' | 'displayName' | 'avatar'>
   content: string
   likeCount: number
+  /** Set by the API for the reader who asks. */
+  likedByMe?: boolean
   replies?: Comment[]
   createdAt: string
   updatedAt: string

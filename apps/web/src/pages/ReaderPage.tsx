@@ -6,6 +6,7 @@ import {
   ZoomIn, ZoomOut, Maximize2, Minimize2, ArrowLeft
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Comments } from '@/components/Comments'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
@@ -398,7 +399,8 @@ export default function ReaderPage() {
             </Link>
           </div>
         ) : (
-          <AnimatePresence mode="wait">
+          <>
+            <AnimatePresence mode="wait">
             <motion.div
               key={currentPage}
               ref={pageRef}
@@ -455,7 +457,22 @@ export default function ReaderPage() {
                 </span>
               </div>
             </motion.div>
-          </AnimatePresence>
+            </AnimatePresence>
+
+            {/* Chapter comments live at the end of the chapter. */}
+            {chapter && currentPage === totalPages && (
+              <div className="w-full max-w-2xl mt-6 pb-4">
+                <div className="paper-page pt-6">
+                  <Comments
+                    storyId={storyId ?? ''}
+                    chapterId={chapter._id}
+                    title="Chapter comments"
+                    className="px-0"
+                  />
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
 

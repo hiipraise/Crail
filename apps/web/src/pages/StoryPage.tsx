@@ -11,12 +11,14 @@ import {
   Clock,
   AlertTriangle,
   Lock,
+  MessageCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Comments } from "@/components/Comments";
 import { storiesApi, chaptersApi } from "@/lib/api";
 import { formatNumber, formatWordCount, formatDate } from "@/lib/utils";
 import type { Story, ChapterListItem } from "@/types";
@@ -207,6 +209,10 @@ export default function StoryPage() {
           {formatNumber(story.likeCount)}
         </span>
         <span className="flex items-center gap-1">
+          <MessageCircle className="h-4 w-4" />
+          {formatNumber(story.commentCount)}
+        </span>
+        <span className="flex items-center gap-1">
           <BookOpen className="h-4 w-4" />
           {story.chapterCount ?? chapters.length} ch
         </span>
@@ -369,6 +375,18 @@ export default function StoryPage() {
           </p>
         </div>
       )}
+
+      {/* Story-level comments */}
+      <Separator className="mx-4 mt-6 mb-4" />
+      <Comments
+        storyId={story._id}
+        className="px-0"
+        onCountChange={(count) =>
+          setStory((prev) =>
+            prev && prev.commentCount !== count ? { ...prev, commentCount: count } : prev
+          )
+        }
+      />
     </div>
   );
 }

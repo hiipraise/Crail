@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
@@ -518,19 +518,32 @@ function AssistModal({
   storyId,
   chapterId,
   content,
+  existingTags,
   onStorySaved,
   onClose
 }: {
   storyId: string
   chapterId: string
   content: string
+  /** Tags the story already has. Suggestions add to these, never replace them. */
+  existingTags: string[]
   onStorySaved: (story: Story) => void
   onClose: () => void
 }) {
   const { addToast } = useUIStore()
+  const available = useMemo(
+    () => new Set(existingTags.map((tag) => tag.trim().toLowerCase())),
+    [existingTags]
+  )
   const [tags, setTags] = useState<string[]>([])
   const [summary, setSummary] = useState('')
   const [busy, setBusy] = useState<'tags' | 'summary' | null>(null)
+
+  // The story keeps every tag it had; new suggestions are added to the end.
+  const mergedTags = [
+    ...existingTags,
+    ...tags.filter((tag) => !available.has(tag.toLowerCase()))
+  ]
 
   const suggestTags = async () => {
     setBusy('tags')
@@ -545,14 +558,19 @@ function AssistModal({
   }
 
   const saveTags = async () => {
-    if (tags.length === 0) return
+    if (mergedTags.length === 0) return
     setBusy('tags')
     try {
       const form = new FormData()
-      form.append('tags', tags.join(', '))
+      form.append('tags', mergedTags.join(', '))
       const { data } = await storiesApi.update(storyId, form)
       onStorySaved(data)
-      addToast({ title: 'Tags saved to the story', variant: 'success' })
+      addToast({
+        title: 'Tags saved to the story',
+        description: `${mergedTags.length} tags, keeping the ones you had.`,
+        variant: 'success'
+      })
+      setTags([])
     } catch (err) {
       addToast({ title: 'Could not save tags', description: errorText(err, ''), variant: 'error' })
     } finally {
@@ -600,17 +618,44 @@ function AssistModal({
               <Sparkles className="h-3.5 w-3.5" /> Suggest
             </Button>
           </div>
-          {tags.length > 0 && (
-            <>
-              <div className="flex flex-wrap gap-1.5 mt-3">
-                {tags.map((tag) => (
+          {existingTags.length > 0 && (
+            <div className="mt-3">
+              <p className="text-[11px] text-cloudy-400 mb-1">On the story now</p>
+              <div className="flex flex-wrap gap-1.5">
+                {existingTags.map((tag) => (
                   <span key={tag} className="text-xs bg-pampas-dark text-cloudy-600 px-2 py-1 rounded-full">
                     #{tag}
                   </span>
                 ))}
               </div>
+            </div>
+          )}
+
+          {tags.length > 0 && (
+            <>
+              <p className="text-[11px] text-cloudy-400 mt-3 mb-1">New suggestions</p>
+              <div className="flex flex-wrap gap-1.5">
+                {tags.map((tag) => {
+                  const duplicate = available.has(tag.toLowerCase())
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      title={duplicate ? 'Already on the story' : 'Remove this suggestion'}
+                      onClick={() => setTags((prev) => prev.filter((entry) => entry !== tag))}
+                      className={`text-xs px-2 py-1 rounded-full border ${
+                        duplicate
+                          ? 'border-dashed border-cloudy-300 text-cloudy-400'
+                          : 'bg-crail-50 border-crail-100 text-crail'
+                      }`}
+                    >
+                      #{tag}{duplicate ? ' (already added)' : ' \u00d7'}
+                    </button>
+                  )
+                })}
+              </div>
               <Button size="sm" className="mt-3 gap-1" disabled={busy !== null} onClick={saveTags}>
-                <Check className="h-3.5 w-3.5" /> Save these tags
+                <Check className="h-3.5 w-3.5" /> Save tags ({mergedTags.length})
               </Button>
             </>
           )}
@@ -1111,6 +1156,7 @@ export default function WriterPage() {
             storyId={storyId}
             chapterId={activeChapterId}
             content={content}
+            existingTags={story?.tags ?? []}
             onStorySaved={setStory}
             onClose={() => setShowAssist(false)}
           />
