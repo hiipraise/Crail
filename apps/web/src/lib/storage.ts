@@ -1,4 +1,4 @@
-import type { Chapter, Comment, ReadingProgress, Story, User, Version } from '@/types'
+import type { Chapter, Comment, ReadingProgress, Story, User, UserSettings, Version } from '@/types'
 import { demoChapters, demoComments, demoStories, demoUsers } from '@/lib/mockData'
 
 // ─── The one local data store ────────────────────────────────────────────────
@@ -6,7 +6,7 @@ import { demoChapters, demoComments, demoStories, demoUsers } from '@/lib/mockDa
 // `version` field. Nothing else may read `crail-auth`; use the accessors below.
 
 export const STATE_KEY = 'crail_frontend_state'
-export const STATE_VERSION = 6
+export const STATE_VERSION = 7
 export const GUEST_USER_ID = 'guest'
 const AUTH_KEY = 'crail-auth'
 const LEGACY_STATE_KEYS = ['crail_frontend_state_v2']
@@ -33,6 +33,8 @@ export interface ClientState {
   bookmarkAdded: Record<string, Record<string, string>>
   /** userId -> comment ids this reader liked */
   commentLikes: Record<string, string[]>
+  /** userId -> preferences the app honours. Missing entries use the defaults. */
+  settings: Record<string, UserSettings>
   /** userId -> salted password hash. Demo mode only, never sent anywhere. */
   credentials: Record<string, Credential>
   /** chapterId -> snapshots taken at publish time, oldest first. */
@@ -60,6 +62,7 @@ function seedState(): ClientState {
     bookmarked: {},
     bookmarkAdded: {},
     commentLikes: {},
+    settings: {},
     credentials: {},
     versions: {}
   }
@@ -125,6 +128,24 @@ function migrate(raw: unknown): ClientState {
       bookmarked: data.bookmarked ?? {},
       bookmarkAdded: data.bookmarkAdded ?? {},
       commentLikes: data.commentLikes ?? {},
+      settings: data.settings ?? {},
+      credentials: data.credentials ?? {},
+      versions: data.versions ?? {}
+    }
+  }
+
+  // v6 has the same shape as v7, without saved settings. Missing settings fall
+  // back to the defaults the reader and the settings page show.
+  if (data.version === 6) {
+    return {
+      ...base,
+      ...data,
+      progress: data.progress ?? {},
+      liked: data.liked ?? {},
+      bookmarked: data.bookmarked ?? {},
+      bookmarkAdded: data.bookmarkAdded ?? {},
+      commentLikes: data.commentLikes ?? {},
+      settings: {},
       credentials: data.credentials ?? {},
       versions: data.versions ?? {}
     }
@@ -141,6 +162,7 @@ function migrate(raw: unknown): ClientState {
       bookmarked: data.bookmarked ?? {},
       bookmarkAdded: {},
       commentLikes: data.commentLikes ?? {},
+      settings: {},
       credentials: data.credentials ?? {},
       versions: data.versions ?? {}
     }
@@ -156,6 +178,7 @@ function migrate(raw: unknown): ClientState {
       bookmarked: data.bookmarked ?? {},
       bookmarkAdded: {},
       commentLikes: {},
+      settings: {},
       credentials: data.credentials ?? {},
       versions: data.versions ?? {}
     }
@@ -171,6 +194,7 @@ function migrate(raw: unknown): ClientState {
       bookmarked: data.bookmarked ?? {},
       bookmarkAdded: {},
       commentLikes: {},
+      settings: {},
       credentials: data.credentials ?? {},
       versions: {}
     }
@@ -191,6 +215,7 @@ function migrate(raw: unknown): ClientState {
     bookmarked: {},
     bookmarkAdded: {},
     commentLikes: {},
+    settings: {},
     credentials: {},
     versions: {}
   }

@@ -10,7 +10,8 @@ import { Comments } from '@/components/Comments'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
-import { chaptersApi, progressApi } from '@/lib/api'
+import { chaptersApi, progressApi, settingsApi } from '@/lib/api'
+import type { ReadingDefaults } from '@/types'
 import { useReaderStore } from '@/store/readerStore'
 import {
   charsPerPage, pageForIndex, pageStartIndexes, paginateParagraphs, splitParagraphs
@@ -60,6 +61,31 @@ export default function ReaderPage() {
   const restorePosition = useRef<{ chapterId: string; page: number } | null>(null)
   const chapterMeasured = useRef(false)
   const [restoreTick, setRestoreTick] = useState(0)
+  // Saved reading defaults, applied when the reader opens. Progress is only
+  // written once they are known, so the default cannot override the choice.
+  const readingPrefs = useRef<ReadingDefaults>({
+    fontFamily: 'serif', fontSize: 16, autoBookmark: true, hapticFeedback: true
+  })
+  const [prefsLoaded, setPrefsLoaded] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    const loadSettings = async () => {
+      try {
+        const { data } = await settingsApi.get()
+        if (cancelled) return
+        readingPrefs.current = data.reading
+        // The saved defaults seed the reader; the panel can still change them.
+        updateSettings({ fontFamily: data.reading.fontFamily, fontSize: data.reading.fontSize })
+      } catch {
+        // Defaults are already in place; reading must not stop for this.
+      } finally {
+        if (!cancelled) setPrefsLoaded(true)
+      }
+    }
+    void loadSettings()
+    return () => { cancelled = true }
+  }, [updateSettings])
 
   useEffect(() => {
     let cancelled = false
@@ -159,20 +185,22 @@ export default function ReaderPage() {
     }).catch(() => { /* next page turn tries again */ })
   }, [])
 
-  // Save progress on page change
+  // Save progress on page change, unless the reader turned that off.
   useEffect(() => {
+    if (!prefsLoaded || !readingPrefs.current.autoBookmark) return
     if (!storyId || !chapterId || totalPages < 1) return
     const timeout = setTimeout(persistProgress, 2000)
     return () => clearTimeout(timeout)
-  }, [currentPage, totalPages, chapterId, storyId, persistProgress])
+  }, [currentPage, totalPages, chapterId, storyId, prefsLoaded, persistProgress])
 
   useEffect(() => {
     const handleUnload = () => persistProgress()
     window.addEventListener('beforeunload', handleUnload)
     return () => {
       window.removeEventListener('beforeunload', handleUnload)
-      // Leaving the chapter mid-page still records where you stopped.
-      persistProgress()
+      // Leaving the chapter mid-page records where you stopped, unless the
+      // reader turned that off in Settings.
+      if (readingPrefs.current.autoBookmark) persistProgress()
     }
   }, [persistProgress])
 
@@ -235,7 +263,7 @@ export default function ReaderPage() {
       createdAt: new Date().toISOString()
     })
     setShowBookmarkToast(true)
-    if ('vibrate' in navigator) navigator.vibrate(50)
+    if (readingPrefs.current.hapticFeedback && 'vibrate' in navigator) navigator.vibrate(50)
     setTimeout(() => setShowBookmarkToast(false), 2000)
   }, [chapterId, currentPage, addBookmark, removeBookmark, bookmarks])
 

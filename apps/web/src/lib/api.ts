@@ -1,4 +1,4 @@
-import type { Chapter, ChapterListItem, Comment, ContinueReadingItem, LibraryItem, ReadingProgress, Story, StoryAnalytics, User, Version } from '@/types'
+import type { Chapter, ChapterListItem, Comment, ContinueReadingItem, LibraryItem, ReadingProgress, ReadingDefaults, Story, StoryAnalytics, User, UserSettings, Version } from '@/types'
 import { toListItem } from '@/lib/mockData'
 import { estimatePages } from '@/lib/utils'
 import {
@@ -901,6 +901,45 @@ export const commentsApi = {
   }
 }
 
+// ─── Settings ────────────────────────────────────────────────────────────────
+
+const DEFAULT_READING: ReadingDefaults = {
+  fontFamily: 'serif',
+  fontSize: 16,
+  autoBookmark: true,
+  hapticFeedback: true
+}
+
+const settingsFor = (state: ClientState, userId: string): UserSettings => ({
+  reading: { ...DEFAULT_READING, ...(state.settings[userId]?.reading ?? {}) }
+})
+
+/** Per-user preferences. Every field is read by the reader or the profile. */
+export const settingsApi = {
+  get: async () => {
+    const state = readState()
+    return response(settingsFor(state, activeUserId()))
+  },
+  update: async (patch: Partial<ReadingDefaults>) => {
+    requireSessionAuth()
+    const state = readState()
+    const userId = activeUserId()
+    const current = settingsFor(state, userId)
+    const next: ReadingDefaults = { ...current.reading }
+
+    if (patch.fontFamily === 'serif' || patch.fontFamily === 'sans') next.fontFamily = patch.fontFamily
+    if (typeof patch.fontSize === 'number' && Number.isFinite(patch.fontSize)) {
+      next.fontSize = Math.min(24, Math.max(12, Math.round(patch.fontSize)))
+    }
+    if (typeof patch.autoBookmark === 'boolean') next.autoBookmark = patch.autoBookmark
+    if (typeof patch.hapticFeedback === 'boolean') next.hapticFeedback = patch.hapticFeedback
+
+    state.settings[userId] = { reading: next }
+    commit(state)
+    return response({ reading: next })
+  }
+}
+
 // ─── Simulated writing assist (no network, no key) ───────────────────────────
 
 export const aiApi = {
@@ -951,6 +990,46 @@ export const usersApi = {
     return response({ items })
   },
   follow: async (_username: string) => response({ following: true }),
+  /**
+   * Removes the signed-in account and everything that belongs to it: stories,
+   * chapters, versions, comments, progress, likes, bookmarks and settings.
+   */
+  deleteAccount: async () => {
+    requireSessionAuth()
+    const userId = getSessionUserId()
+    const state = readState()
+    if (!userId) throw new Error('Sign in to delete your account.')
+
+    const storyIds = new Set(
+      state.stories.filter((story) => story.author._id === userId).map((story) => story._id)
+    )
+    const chapterIds = new Set(
+      state.chapters.filter((chapter) => storyIds.has(chapter.storyId)).map((chapter) => chapter._id)
+    )
+
+    state.users = state.users.filter((user) => user._id !== userId)
+    state.stories = state.stories.filter((story) => !storyIds.has(story._id))
+    state.chapters = state.chapters.filter((chapter) => !storyIds.has(chapter.storyId))
+    // Own comments, and every comment on a removed story or chapter.
+    state.comments = state.comments.filter(
+      (comment) =>
+        comment.author._id !== userId &&
+        !storyIds.has(comment.storyId) &&
+        !(comment.chapterId && chapterIds.has(comment.chapterId))
+    )
+    for (const versionKey of chapterIds) delete state.versions[versionKey]
+
+    delete state.progress[userId]
+    delete state.liked[userId]
+    delete state.bookmarked[userId]
+    delete state.bookmarkAdded[userId]
+    delete state.commentLikes[userId]
+    delete state.settings[userId]
+    delete state.credentials[userId]
+
+    commit(state)
+    return response({ deleted: true })
+  },
   updateProfile: async (form: FormData) => {
     const state = readState()
     const userId = getSessionUserId()

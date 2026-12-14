@@ -13,6 +13,20 @@ export interface User {
   joinedAt: string
 }
 
+/** Per-user preferences that the app actually reads. */
+export interface ReadingDefaults {
+  fontFamily: 'serif' | 'sans'
+  fontSize: number
+  /** Save the page position when the reader leaves a chapter. */
+  autoBookmark: boolean
+  /** Vibrate on a page bookmark, where the device supports it. */
+  hapticFeedback: boolean
+}
+
+export interface UserSettings {
+  reading: ReadingDefaults
+}
+
 export interface AuthState {
   user: User | null
   token: string | null

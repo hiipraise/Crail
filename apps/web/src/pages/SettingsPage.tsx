@@ -1,10 +1,7 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
-import {
-  User, Bell, Shield, Palette, BookOpen,
-  LogOut, Trash2, ChevronRight, Check
-} from 'lucide-react'
+import { User, Trash2, BookOpen, LogOut, Check } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -14,64 +11,154 @@ import { Separator } from '@/components/ui/separator'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import { useAuthStore } from '@/store/authStore'
 import { useUIStore } from '@/store/uiStore'
-import { usersApi } from '@/lib/api'
+import { settingsApi, usersApi } from '@/lib/api'
+import type { ReadingDefaults } from '@/types'
 
-type Section = 'profile' | 'notifications' | 'privacy' | 'appearance' | 'reading' | 'account'
+type Section = 'profile' | 'reading' | 'account'
 
 const sections = [
   { id: 'profile' as Section, icon: User, label: 'Profile' },
-  { id: 'notifications' as Section, icon: Bell, label: 'Notifications' },
-  { id: 'privacy' as Section, icon: Shield, label: 'Privacy' },
-  { id: 'appearance' as Section, icon: Palette, label: 'Appearance' },
   { id: 'reading' as Section, icon: BookOpen, label: 'Reading' },
-  { id: 'account' as Section, icon: Trash2, label: 'Account' },
+  { id: 'account' as Section, icon: Trash2, label: 'Account' }
 ]
+
+const MAX_AVATAR_BYTES = 2 * 1024 * 1024
+
+const readFileAsDataUrl = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result ?? ''))
+    reader.onerror = () => reject(new Error('Could not read that file.'))
+    reader.readAsDataURL(file)
+  })
+
+const errorText = (err: unknown, fallback: string) =>
+  err instanceof Error && err.message ? err.message : fallback
 
 export default function SettingsPage() {
   const navigate = useNavigate()
   const { user, logout, updateUser } = useAuthStore()
   const { addToast } = useUIStore()
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
   const [active, setActive] = useState<Section>('profile')
-  const [saving, setSaving] = useState(false)
+  const [savingProfile, setSavingProfile] = useState(false)
+  const [uploadingAvatar, setUploadingAvatar] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [confirmDelete, setConfirmDelete] = useState(false)
 
   const [profileForm, setProfileForm] = useState({
     displayName: user?.displayName ?? '',
-    bio: user?.bio ?? '',
+    bio: user?.bio ?? ''
   })
 
-  const [notifSettings, setNotifSettings] = useState({
-    newFollower: true,
-    newComment: true,
-    newChapter: true,
-    newsletter: false,
-  })
-
-  const [privacySettings, setPrivacySettings] = useState({
-    showEmail: false,
-    showReadingActivity: true,
-    allowMessages: true,
-  })
-
-  const [readingPrefs, setReadingPrefs] = useState({
-    defaultFontFamily: 'serif',
-    defaultFontSize: 16,
+  // Reading defaults start as the stored ones, so the panel always shows what
+  // the reader really uses.
+  const [reading, setReading] = useState<ReadingDefaults>({
+    fontFamily: 'serif',
+    fontSize: 16,
     autoBookmark: true,
-    hapticFeedback: true,
+    hapticFeedback: true
   })
+  const [loadingReading, setLoadingReading] = useState(true)
+  const [savingReading, setSavingReading] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      setLoadingReading(true)
+      try {
+        const { data } = await settingsApi.get()
+        if (!cancelled) setReading(data.reading)
+      } catch (err) {
+        addToast({
+          title: 'Could not load your reading settings',
+          description: errorText(err, ''),
+          variant: 'error'
+        })
+      } finally {
+        if (!cancelled) setLoadingReading(false)
+      }
+    }
+    void load()
+    return () => { cancelled = true }
+  }, [addToast])
 
   const saveProfile = async () => {
-    setSaving(true)
+    setSavingProfile(true)
     try {
       const form = new FormData()
       form.append('displayName', profileForm.displayName)
       form.append('bio', profileForm.bio)
-      await usersApi.updateProfile(form)
-      updateUser({ displayName: profileForm.displayName, bio: profileForm.bio })
+      const { data } = await usersApi.updateProfile(form)
+      updateUser(data)
       addToast({ title: 'Profile saved', variant: 'success' })
-    } catch {
-      addToast({ title: 'Failed to save', variant: 'error' })
+    } catch (err) {
+      addToast({ title: 'Failed to save', description: errorText(err, ''), variant: 'error' })
     } finally {
-      setSaving(false)
+      setSavingProfile(false)
+    }
+  }
+
+  const changePhoto = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+
+    if (file.size > MAX_AVATAR_BYTES) {
+      addToast({
+        title: 'Photo is too large',
+        description: 'Choose an image smaller than 2 MB.',
+        variant: 'error'
+      })
+      event.target.value = ''
+      return
+    }
+
+    setUploadingAvatar(true)
+    try {
+      const dataUrl = await readFileAsDataUrl(file)
+      const form = new FormData()
+      form.append('avatar', dataUrl)
+      const { data } = await usersApi.updateProfile(form)
+      updateUser(data)
+      addToast({ title: 'Photo updated', variant: 'success' })
+    } catch (err) {
+      addToast({ title: 'Failed to update the photo', description: errorText(err, ''), variant: 'error' })
+    } finally {
+      setUploadingAvatar(false)
+      event.target.value = ''
+    }
+  }
+
+  const saveReading = async () => {
+    setSavingReading(true)
+    try {
+      const { data } = await settingsApi.update(reading)
+      setReading(data.reading)
+      addToast({
+        title: 'Reading preferences saved',
+        description: 'New chapters open with these defaults.',
+        variant: 'success'
+      })
+    } catch (err) {
+      addToast({ title: 'Failed to save preferences', description: errorText(err, ''), variant: 'error' })
+    } finally {
+      setSavingReading(false)
+    }
+  }
+
+  const deleteAccount = async () => {
+    setDeleting(true)
+    try {
+      await usersApi.deleteAccount()
+      logout()
+      addToast({ title: 'Account deleted', description: 'Your stories and data are gone.', variant: 'success' })
+      navigate('/')
+    } catch (err) {
+      addToast({ title: 'Could not delete the account', description: errorText(err, ''), variant: 'error' })
+    } finally {
+      setDeleting(false)
+      setConfirmDelete(false)
     }
   }
 
@@ -94,6 +181,7 @@ export default function SettingsPage() {
               <button
                 key={id}
                 onClick={() => setActive(id)}
+                aria-current={active === id ? 'page' : undefined}
                 className={`flex items-center gap-3 px-4 py-3 text-sm font-medium whitespace-nowrap transition-colors md:rounded-lg ${
                   active === id
                     ? 'text-crail bg-crail-50 border-b-2 md:border-b-0 border-crail'
@@ -101,7 +189,7 @@ export default function SettingsPage() {
                 }`}
               >
                 <Icon className="h-4 w-4 shrink-0" />
-                <span className="hidden md:inline">{label}</span>
+                <span>{label}</span>
               </button>
             ))}
           </nav>
@@ -122,15 +210,28 @@ export default function SettingsPage() {
               <div className="space-y-5 max-w-lg">
                 <h2 className="font-serif text-lg font-semibold">Profile</h2>
 
-                {/* Avatar */}
                 <div className="flex items-center gap-4">
                   <Avatar className="h-16 w-16 text-xl">
                     <AvatarImage src={user?.avatar} />
                     <AvatarFallback>{user?.displayName?.slice(0, 2).toUpperCase()}</AvatarFallback>
                   </Avatar>
                   <div>
-                    <Button size="sm" variant="outline">Change photo</Button>
-                    <p className="text-xs text-cloudy-400 mt-1">JPG, PNG or WebP. Max 5MB.</p>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      className="hidden"
+                      onChange={changePhoto}
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={uploadingAvatar}
+                    >
+                      {uploadingAvatar ? 'Uploading…' : 'Change photo'}
+                    </Button>
+                    <p className="text-xs text-cloudy-400 mt-1">JPG, PNG or WebP. Max 2 MB.</p>
                   </div>
                 </div>
 
@@ -161,127 +262,99 @@ export default function SettingsPage() {
                   <p className="text-xs text-cloudy-400 mt-1">{profileForm.bio.length}/300</p>
                 </div>
 
-                <Button onClick={saveProfile} disabled={saving} className="gap-2">
-                  {saving ? 'Saving…' : <><Check className="h-4 w-4" /> Save changes</>}
+                <Button onClick={saveProfile} disabled={savingProfile} className="gap-2">
+                  {savingProfile ? 'Saving…' : <><Check className="h-4 w-4" /> Save changes</>}
                 </Button>
-              </div>
-            )}
-
-            {/* Notifications */}
-            {active === 'notifications' && (
-              <div className="space-y-5 max-w-lg">
-                <h2 className="font-serif text-lg font-semibold">Notifications</h2>
-                {[
-                  { key: 'newFollower', label: 'New follower', desc: 'When someone follows you' },
-                  { key: 'newComment', label: 'Comments', desc: 'When someone comments on your story' },
-                  { key: 'newChapter', label: 'New chapters', desc: 'From authors you follow' },
-                  { key: 'newsletter', label: 'Crail newsletter', desc: 'Weekly digest of top stories' },
-                ].map(({ key, label, desc }) => (
-                  <div key={key} className="flex items-center justify-between py-2 border-b border-cloudy-100 last:border-0">
-                    <div>
-                      <p className="text-sm font-medium">{label}</p>
-                      <p className="text-xs text-cloudy-400">{desc}</p>
-                    </div>
-                    <Switch
-                      checked={notifSettings[key as keyof typeof notifSettings]}
-                      onCheckedChange={(v) => setNotifSettings({ ...notifSettings, [key]: v })}
-                    />
-                  </div>
-                ))}
-                <Button className="gap-2"><Check className="h-4 w-4" /> Save preferences</Button>
-              </div>
-            )}
-
-            {/* Privacy */}
-            {active === 'privacy' && (
-              <div className="space-y-5 max-w-lg">
-                <h2 className="font-serif text-lg font-semibold">Privacy</h2>
-                {[
-                  { key: 'showEmail', label: 'Show email on profile', desc: 'Others can see your email address' },
-                  { key: 'showReadingActivity', label: 'Reading activity', desc: 'Show what you\'re currently reading' },
-                  { key: 'allowMessages', label: 'Allow messages', desc: 'Let other users message you' },
-                ].map(({ key, label, desc }) => (
-                  <div key={key} className="flex items-center justify-between py-2 border-b border-cloudy-100 last:border-0">
-                    <div>
-                      <p className="text-sm font-medium">{label}</p>
-                      <p className="text-xs text-cloudy-400">{desc}</p>
-                    </div>
-                    <Switch
-                      checked={privacySettings[key as keyof typeof privacySettings]}
-                      onCheckedChange={(v) => setPrivacySettings({ ...privacySettings, [key]: v })}
-                    />
-                  </div>
-                ))}
-                <Button className="gap-2"><Check className="h-4 w-4" /> Save preferences</Button>
-              </div>
-            )}
-
-            {/* Appearance */}
-            {active === 'appearance' && (
-              <div className="space-y-5 max-w-lg">
-                <h2 className="font-serif text-lg font-semibold">Appearance</h2>
-                <div>
-                  <Label className="text-sm mb-3 block">Theme</Label>
-                  <div className="grid grid-cols-3 gap-2">
-                    {['Light', 'Dark', 'System'].map((t) => (
-                      <button
-                        key={t}
-                        className={`py-3 px-4 rounded-xl border text-sm font-medium transition-colors ${
-                          t === 'Light'
-                            ? 'border-crail bg-crail-50 text-crail'
-                            : 'border-cloudy-200 text-foreground'
-                        }`}
-                      >
-                        {t}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="text-xs text-cloudy-400 mt-2">Dark mode coming soon.</p>
-                </div>
               </div>
             )}
 
             {/* Reading preferences */}
             {active === 'reading' && (
               <div className="space-y-5 max-w-lg">
-                <h2 className="font-serif text-lg font-semibold">Reading Preferences</h2>
+                <h2 className="font-serif text-lg font-semibold">Reading preferences</h2>
+                <p className="text-sm text-cloudy-500">
+                  These defaults apply the next time you open a chapter.
+                </p>
 
-                <div>
-                  <Label className="text-sm mb-3 block">Default font</Label>
-                  <div className="flex gap-2">
-                    {['serif', 'sans'].map((f) => (
-                      <button
-                        key={f}
-                        onClick={() => setReadingPrefs({ ...readingPrefs, defaultFontFamily: f })}
-                        className={`flex-1 py-3 rounded-xl border text-sm font-medium transition-colors ${
-                          readingPrefs.defaultFontFamily === f
-                            ? 'border-crail bg-crail-50 text-crail'
-                            : 'border-cloudy-200'
-                        } ${f === 'serif' ? 'font-serif' : 'font-sans'}`}
-                      >
-                        {f === 'serif' ? 'Serif' : 'Sans-serif'}
-                      </button>
-                    ))}
+                {loadingReading ? (
+                  <div className="space-y-3">
+                    <div className="h-12 rounded-xl bg-pampas-dark animate-pulse" />
+                    <div className="h-12 rounded-xl bg-pampas-dark animate-pulse" />
                   </div>
-                </div>
-
-                {[
-                  { key: 'autoBookmark', label: 'Auto-bookmark on exit', desc: 'Save page position when leaving a chapter' },
-                  { key: 'hapticFeedback', label: 'Haptic feedback', desc: 'Vibrate on page flip (mobile)' },
-                ].map(({ key, label, desc }) => (
-                  <div key={key} className="flex items-center justify-between py-2 border-b border-cloudy-100 last:border-0">
+                ) : (
+                  <>
                     <div>
-                      <p className="text-sm font-medium">{label}</p>
-                      <p className="text-xs text-cloudy-400">{desc}</p>
+                      <Label className="text-sm mb-3 block">Default font</Label>
+                      <div className="flex gap-2">
+                        {(['serif', 'sans'] as const).map((font) => (
+                          <button
+                            key={font}
+                            onClick={() => setReading({ ...reading, fontFamily: font })}
+                            aria-pressed={reading.fontFamily === font}
+                            className={`flex-1 py-3 rounded-xl border text-sm font-medium transition-colors ${
+                              reading.fontFamily === font
+                                ? 'border-crail bg-crail-50 text-crail'
+                                : 'border-cloudy-200'
+                            } ${font === 'serif' ? 'font-serif' : 'font-sans'}`}
+                          >
+                            {font === 'serif' ? 'Serif' : 'Sans-serif'}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                    <Switch
-                      checked={readingPrefs[key as keyof typeof readingPrefs] as boolean}
-                      onCheckedChange={(v) => setReadingPrefs({ ...readingPrefs, [key]: v })}
-                    />
-                  </div>
-                ))}
 
-                <Button className="gap-2"><Check className="h-4 w-4" /> Save preferences</Button>
+                    <div>
+                      <Label className="text-sm mb-2 block">Text size: {reading.fontSize}px</Label>
+                      <div className="flex items-center gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setReading({ ...reading, fontSize: Math.max(12, reading.fontSize - 1) })}
+                          disabled={reading.fontSize <= 12}
+                        >
+                          Smaller
+                        </Button>
+                        <span className="text-sm text-cloudy-500 w-12 text-center">{reading.fontSize}px</span>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setReading({ ...reading, fontSize: Math.min(24, reading.fontSize + 1) })}
+                          disabled={reading.fontSize >= 24}
+                        >
+                          Bigger
+                        </Button>
+                      </div>
+                    </div>
+
+                    {([
+                      {
+                        key: 'autoBookmark' as const,
+                        label: 'Save my place',
+                        desc: 'Remember the page while reading and when you leave a chapter'
+                      },
+                      {
+                        key: 'hapticFeedback' as const,
+                        label: 'Haptic feedback',
+                        desc: 'Vibrate when you bookmark a page (mobile)'
+                      }
+                    ]).map(({ key, label, desc }) => (
+                      <div key={key} className="flex items-center justify-between py-2 border-b border-cloudy-100 last:border-0">
+                        <div>
+                          <p className="text-sm font-medium">{label}</p>
+                          <p className="text-xs text-cloudy-400">{desc}</p>
+                        </div>
+                        <Switch
+                          checked={reading[key]}
+                          onCheckedChange={(value) => setReading({ ...reading, [key]: value })}
+                        />
+                      </div>
+                    ))}
+
+                    <Button onClick={saveReading} disabled={savingReading} className="gap-2">
+                      {savingReading ? 'Saving…' : <><Check className="h-4 w-4" /> Save preferences</>}
+                    </Button>
+                  </>
+                )}
               </div>
             )}
 
@@ -312,12 +385,28 @@ export default function SettingsPage() {
                 <div className="p-4 bg-red-50 border border-red-200 rounded-xl space-y-3">
                   <h3 className="text-sm font-semibold text-red-700">Danger zone</h3>
                   <p className="text-xs text-red-600">
-                    Deleting your account permanently removes all your stories, chapters, and data.
-                    This action cannot be undone.
+                    Deleting your account removes your stories, chapters, comments and reading data.
+                    This cannot be undone.
                   </p>
-                  <Button variant="destructive" size="sm" className="gap-2">
-                    <Trash2 className="h-4 w-4" /> Delete account
-                  </Button>
+                  {confirmDelete ? (
+                    <div className="space-y-2">
+                      <p className="text-sm font-medium text-red-700">
+                        Delete {user?.displayName} and all their work?
+                      </p>
+                      <div className="flex gap-2">
+                        <Button variant="destructive" size="sm" className="gap-2" onClick={() => void deleteAccount()} disabled={deleting}>
+                          <Trash2 className="h-4 w-4" /> {deleting ? 'Deleting…' : 'Yes, delete it all'}
+                        </Button>
+                        <Button variant="outline" size="sm" onClick={() => setConfirmDelete(false)} disabled={deleting}>
+                          Cancel
+                        </Button>
+                      </div>
+                    </div>
+                  ) : (
+                    <Button variant="destructive" size="sm" className="gap-2" onClick={() => setConfirmDelete(true)}>
+                      <Trash2 className="h-4 w-4" /> Delete account
+                    </Button>
+                  )}
                 </div>
               </div>
             )}
