@@ -114,6 +114,8 @@ export interface ReadingProgress {
   /** Pages in this chapter at the reader's text size, so percent stays exact. */
   chapterPages?: number
   progress: number
+  /** When this story first entered the library. */
+  startedAt?: string
   lastReadAt: string
   bookmarks: Bookmark[]
   notes: ReaderNote[]
@@ -131,6 +133,16 @@ export interface ContinueReadingItem {
   /** How far through the whole story, in percent. */
   percent: number
   lastReadAt: string
+}
+
+/** A story in the library, with where to resume and how far the reader got. */
+export interface LibraryItem extends StoryListItem {
+  /** Resume point, or null when the reader has not opened the story yet. */
+  resume: { chapterId: string; chapterNumber: number; percent: number } | null
+  /** ISO time this entry entered the library, used by the "added" sort. */
+  addedAt: string
+  liked: boolean
+  bookmarked: boolean
 }
 
 export interface Bookmark {

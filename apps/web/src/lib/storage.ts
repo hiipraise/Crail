@@ -6,7 +6,7 @@ import { demoChapters, demoComments, demoStories, demoUsers } from '@/lib/mockDa
 // `version` field. Nothing else may read `crail-auth`; use the accessors below.
 
 export const STATE_KEY = 'crail_frontend_state'
-export const STATE_VERSION = 5
+export const STATE_VERSION = 6
 export const GUEST_USER_ID = 'guest'
 const AUTH_KEY = 'crail-auth'
 const LEGACY_STATE_KEYS = ['crail_frontend_state_v2']
@@ -29,6 +29,8 @@ export interface ClientState {
   liked: Record<string, string[]>
   /** userId -> story ids */
   bookmarked: Record<string, string[]>
+  /** userId -> storyId -> ISO time the bookmark was added. */
+  bookmarkAdded: Record<string, Record<string, string>>
   /** userId -> comment ids this reader liked */
   commentLikes: Record<string, string[]>
   /** userId -> salted password hash. Demo mode only, never sent anywhere. */
@@ -56,6 +58,7 @@ function seedState(): ClientState {
     progress: {},
     liked: {},
     bookmarked: {},
+    bookmarkAdded: {},
     commentLikes: {},
     credentials: {},
     versions: {}
@@ -120,6 +123,23 @@ function migrate(raw: unknown): ClientState {
       progress: data.progress ?? {},
       liked: data.liked ?? {},
       bookmarked: data.bookmarked ?? {},
+      bookmarkAdded: data.bookmarkAdded ?? {},
+      commentLikes: data.commentLikes ?? {},
+      credentials: data.credentials ?? {},
+      versions: data.versions ?? {}
+    }
+  }
+
+  // v5 has the same shape as v6, without the bookmark add times. Existing
+  // bookmarks sort by the story update time until they are toggled again.
+  if (data.version === 5) {
+    return {
+      ...base,
+      ...data,
+      progress: data.progress ?? {},
+      liked: data.liked ?? {},
+      bookmarked: data.bookmarked ?? {},
+      bookmarkAdded: {},
       commentLikes: data.commentLikes ?? {},
       credentials: data.credentials ?? {},
       versions: data.versions ?? {}
@@ -134,6 +154,7 @@ function migrate(raw: unknown): ClientState {
       progress: data.progress ?? {},
       liked: data.liked ?? {},
       bookmarked: data.bookmarked ?? {},
+      bookmarkAdded: {},
       commentLikes: {},
       credentials: data.credentials ?? {},
       versions: data.versions ?? {}
@@ -148,6 +169,7 @@ function migrate(raw: unknown): ClientState {
       progress: data.progress ?? {},
       liked: data.liked ?? {},
       bookmarked: data.bookmarked ?? {},
+      bookmarkAdded: {},
       commentLikes: {},
       credentials: data.credentials ?? {},
       versions: {}
@@ -167,6 +189,7 @@ function migrate(raw: unknown): ClientState {
     progress: {},
     liked: {},
     bookmarked: {},
+    bookmarkAdded: {},
     commentLikes: {},
     credentials: {},
     versions: {}

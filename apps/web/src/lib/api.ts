@@ -1,4 +1,4 @@
-import type { Chapter, ChapterListItem, Comment, ContinueReadingItem, ReadingProgress, Story, StoryAnalytics, User, Version } from '@/types'
+import type { Chapter, ChapterListItem, Comment, ContinueReadingItem, LibraryItem, ReadingProgress, Story, StoryAnalytics, User, Version } from '@/types'
 import { toListItem } from '@/lib/mockData'
 import { estimatePages } from '@/lib/utils'
 import {
@@ -396,8 +396,82 @@ export const storiesApi = {
     const isBookmarked = bookmarked.includes(story._id)
     state.bookmarked[userId] = toggleMembership(bookmarked, story._id)
     story.bookmarkCount = Math.max(0, story.bookmarkCount + (isBookmarked ? -1 : 1))
+
+    // The add time powers the "recently added" library sort.
+    const added = state.bookmarkAdded[userId] ?? {}
+    if (isBookmarked) delete added[story._id]
+    else added[story._id] = new Date().toISOString()
+    state.bookmarkAdded[userId] = added
+
     commit(state)
     return response({ bookmarked: !isBookmarked, bookmarkCount: story.bookmarkCount })
+  },
+  /**
+   * One tab of the library: stories in progress, bookmarks, or my own stories.
+   * Each row carries its resume point and how far the reader got.
+   */
+  library: async (params?: { tab?: string; sort?: string }) => {
+    const state = readState()
+    const userId = activeUserId()
+    const sessionId = getSessionUserId()
+    const tab = params?.tab === 'bookmarks' || params?.tab === 'my-stories' ? params.tab : 'reading'
+    const sort = params?.sort === 'added' ? 'added' : 'recent'
+
+    const progress = state.progress[userId] ?? {}
+    const liked = state.liked[userId] ?? []
+    const bookmarked = state.bookmarked[userId] ?? []
+    const bookmarkAdded = state.bookmarkAdded[userId] ?? {}
+
+    const visible = state.stories.filter(
+      (story) => story.status !== 'draft' || story.author._id === sessionId
+    )
+
+    let items: LibraryItem[] = []
+    for (const story of visible) {
+      if (tab === 'my-stories' && story.author._id !== sessionId) continue
+      const record = progress[story._id]
+
+      if (tab === 'reading' && !(record && record.progress < 1)) continue
+      if (tab === 'bookmarks' && !bookmarked.includes(story._id)) continue
+
+      const chapter = record?.chapterId
+        ? state.chapters.find((entry) => entry._id === record.chapterId)
+        : undefined
+      const resume =
+        record && record.chapterId && chapter
+          ? {
+              chapterId: record.chapterId,
+              chapterNumber: record.chapterNumber,
+              percent: Math.round(Math.min(1, Math.max(0, record.progress)) * 100)
+            }
+          : null
+
+      const addedAt =
+        tab === 'bookmarks'
+          ? bookmarkAdded[story._id] ?? story.updatedAt
+          : tab === 'reading'
+            ? record?.startedAt ?? record?.lastReadAt ?? story.updatedAt
+            : story.createdAt
+
+      items.push({
+        ...toListItem(story),
+        resume,
+        addedAt,
+        liked: liked.includes(story._id),
+        bookmarked: bookmarked.includes(story._id)
+      })
+    }
+
+    items = items.sort((a, b) => {
+      if (sort === 'added') return Date.parse(b.addedAt) - Date.parse(a.addedAt)
+      if (tab === 'my-stories') return Date.parse(b.updatedAt) - Date.parse(a.updatedAt)
+      // A story that was never opened has no read time, so it sorts last.
+      const aRead = Date.parse(progress[a._id]?.lastReadAt ?? '') || 0
+      const bRead = Date.parse(progress[b._id]?.lastReadAt ?? '') || 0
+      return bRead - aRead || Date.parse(b.addedAt) - Date.parse(a.addedAt)
+    })
+
+    return response({ items })
   },
   analytics: async (id: string) => response<StoryAnalytics>({
     storyId: id,
@@ -694,6 +768,8 @@ export const progressApi = {
       pageNumber: data.pageNumber ?? existing?.pageNumber ?? 1,
       chapterPages,
       progress: storyProgress,
+      // Kept from the first save, so "recently added" never moves as you read.
+      startedAt: existing?.startedAt ?? new Date().toISOString(),
       lastReadAt: new Date().toISOString(),
       // Saving a page position must never discard stored annotations.
       bookmarks: data.bookmarks ?? existing?.bookmarks ?? [],
